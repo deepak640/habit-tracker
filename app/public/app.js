@@ -433,6 +433,9 @@ function renderOverall(dates, todayIso) {
 const MUSCLES = ['chest', 'biceps', 'triceps', 'back', 'shoulders', 'legs', 'arms'];
 const FULL_DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const MAX_EXERCISES = 10;
+const MIN_EXERCISES = 3; // every muscle needs at least this many exercises
+const PLAN_DAYS = 6; // Monday to Saturday; Sunday is rest
+const freeDays = () => [...Array(PLAN_DAYS).keys()].filter((d) => !gymPlan[d]);
 const todayIdx = () => (new Date().getDay() + 6) % 7; // Monday = 0
 
 let gymPlan = {}; // weekday index -> [{ muscle, exercises: [{ name, sets, reps }] }]
@@ -443,6 +446,7 @@ let gymEditing = null; // null, or the form's working copy { day, muscles }
 const gymWeek = () => weekDates(mondayOf(new Date())).map(iso);
 const gymKey = (date, muscle, exercise, set) => `${date}|${muscle}|${exercise}|${set}`;
 const newExercise = () => ({ name: '', sets: 3, reps: 10 });
+const blankExercises = () => Array.from({ length: MIN_EXERCISES }, newExercise);
 
 // Planned and done reps for one date, from that weekday's plan. Done is capped per set so
 // extra reps cannot push past 100%. muscles breaks the totals down per muscle.
@@ -577,6 +581,7 @@ function renderGym() {
   $('gymEmpty').hidden = planned || !!gymEditing;
   $('gymForm').hidden = !gymEditing;
   for (const id of ['gymHero', 'gymStrip', 'gymDay']) $(id).hidden = !planned || !!gymEditing;
+  $('gymAdd').hidden = !planned || !!gymEditing || !freeDays().length; // all six days planned
   if (gymEditing) return renderGymForm();
   if (!planned) return;
 
@@ -610,11 +615,11 @@ function renderGymDay(date, st) {
   box.innerHTML = '';
   const muscles = gymPlan[gymDay];
   const head = el('div', 'gym-head');
-  head.innerHTML = `<div><h2>${FULL_DAYS[gymDay]}</h2><p class="sub"></p></div><button type="button" class="gym-edit">${muscles ? 'Edit' : 'Add'}</button>`;
+  head.innerHTML = `<div><h2>${FULL_DAYS[gymDay]}</h2><p class="sub"></p></div>${muscles ? '<button type="button" class="gym-edit">Edit</button>' : ''}`;
   head.querySelector('.sub').textContent = muscles
     ? `${muscles.map((m) => m.muscle).join(' + ')} · ${st.pct}% done${date < iso(new Date()) ? ' · locked' : ''}`
     : 'Rest day';
-  head.querySelector('.gym-edit').onclick = () => openGymForm(gymDay);
+  if (muscles) head.querySelector('.gym-edit').onclick = () => openGymForm(gymDay);
   box.append(head);
   if (!muscles) return;
 
@@ -670,13 +675,17 @@ async function saveGymSet(date, muscle, exercise, set, reps) {
 
 function openGymForm(day) {
   const cur = gymPlan[day];
-  gymEditing = {
-    day,
-    isNew: !cur, // a new workout can only go on a weekday that has none yet
+  const free = freeDays();
+  if (!cur && !free.length) return;
+  const w = {
+    day: cur || free.includes(day) ? day : free[0], // a new workout goes on a day that has none yet
+    isNew: !cur,
     muscles: cur
       ? cur.map((m) => ({ muscle: m.muscle, exercises: m.exercises.map((e) => ({ ...e })) }))
-      : [{ muscle: 'chest', exercises: [newExercise()] }],
+      : [{ muscle: 'chest', exercises: blankExercises() }],
   };
+  for (const m of w.muscles) while (m.exercises.length < MIN_EXERCISES) m.exercises.push(newExercise());
+  gymEditing = w;
   renderGym();
 }
 
@@ -687,7 +696,7 @@ function renderGymForm() {
   f.innerHTML = '';
 
   const day = el('label');
-  const days = w.isNew ? FULL_DAYS.map((n, i) => i).filter((i) => !gymPlan[i]) : [w.day]; // no repeats
+  const days = w.isNew ? freeDays() : [w.day]; // Monday to Saturday, no repeats
   day.innerHTML = `Day<select${w.isNew ? '' : ' disabled'}>${days.map((i) => `<option value="${i}"${i === w.day ? ' selected' : ''}>${FULL_DAYS[i]}</option>`).join('')}</select>`;
   day.querySelector('select').onchange = (e) => (w.day = Number(e.target.value));
 
@@ -698,7 +707,7 @@ function renderGymForm() {
     renderGymForm();
   };
   seg.children[1].onclick = () => {
-    if (w.muscles.length < 2) w.muscles.push({ muscle: MUSCLES.find((m) => m !== w.muscles[0].muscle), exercises: [newExercise()] });
+    if (w.muscles.length < 2) w.muscles.push({ muscle: MUSCLES.find((m) => m !== w.muscles[0].muscle), exercises: blankExercises() });
     renderGymForm();
   };
   f.append(day, seg);
@@ -723,7 +732,7 @@ function renderGymForm() {
       sets.onchange = () => (x.sets = num(sets.value, 20));
       reps.onchange = () => (x.reps = num(reps.value, 100));
       const rm = row.querySelector('.xrm');
-      rm.disabled = m.exercises.length === 1;
+      rm.disabled = m.exercises.length <= MIN_EXERCISES;
       rm.onclick = () => {
         m.exercises.splice(j, 1);
         renderGymForm();
@@ -743,7 +752,7 @@ function renderGymForm() {
   });
 
   const acts = el('div', 'acts');
-  acts.innerHTML = '<button type="submit" class="gym-btn">Save</button><button type="button" class="gym-btn ghost next">Save &amp; next day</button><button type="button" class="gym-btn ghost cancel">Cancel</button>';
+  acts.innerHTML = '<button type="submit" class="gym-btn">Save</button><button type="button" class="gym-btn ghost next">Save &amp; plan next day</button><button type="button" class="gym-btn ghost cancel">Cancel</button>';
   acts.querySelector('.next').onclick = () => saveGymForm(true);
   if (!w.isNew) {
     const del = el('button', 'gym-btn danger');
@@ -770,7 +779,9 @@ async function saveGymForm(next) {
   const w = gymEditing;
   const muscles = w.muscles.map((m) => ({ muscle: m.muscle, exercises: m.exercises.map((x) => ({ ...x, name: x.name.trim() })) }));
   const names = (m) => m.exercises.map((x) => x.name.toLowerCase());
-  const problem = muscles.find((m) => m.exercises.some((x) => !x.name))
+  const problem = muscles.find((m) => m.exercises.length < MIN_EXERCISES)
+    ? `Each muscle needs at least ${MIN_EXERCISES} exercises.`
+    : muscles.find((m) => m.exercises.some((x) => !x.name))
     ? 'Give every exercise a name.'
     : muscles.find((m) => new Set(names(m)).size !== m.exercises.length)
       ? 'Each exercise name must be different within a muscle.'
@@ -791,7 +802,7 @@ async function saveGymForm(next) {
   }
   showError(null);
   if (next) {
-    const after = [...DAYS.keys()].map((i) => (w.day + 1 + i) % 7).find((d) => !gymPlan[d]);
+    const after = [...Array(PLAN_DAYS).keys()].map((i) => (w.day + 1 + i) % PLAN_DAYS).find((d) => !gymPlan[d]);
     if (after !== undefined) {
       gymDay = after;
       openGymForm(after);
@@ -817,6 +828,7 @@ async function removeGymDay() {
 }
 
 $('gymFirst').onclick = () => openGymForm(gymDay);
+$('gymAdd').onclick = () => openGymForm(gymDay);
 
 /* ---------- Wiring ---------- */
 
