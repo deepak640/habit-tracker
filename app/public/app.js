@@ -672,7 +672,7 @@ function openGymForm(day) {
   const cur = gymPlan[day];
   gymEditing = {
     day,
-    also: new Set(), // other weekdays that get a copy of this workout on save
+    isNew: !cur, // a new workout can only go on a weekday that has none yet
     muscles: cur
       ? cur.map((m) => ({ muscle: m.muscle, exercises: m.exercises.map((e) => ({ ...e })) }))
       : [{ muscle: 'chest', exercises: [newExercise()] }],
@@ -687,15 +687,9 @@ function renderGymForm() {
   f.innerHTML = '';
 
   const day = el('label');
-  day.innerHTML = `Day<select>${FULL_DAYS.map((n, i) => `<option value="${i}"${i === w.day ? ' selected' : ''}>${n}</option>`).join('')}</select>`;
-  day.querySelector('select').onchange = (e) => {
-    const d = Number(e.target.value);
-    const cur = gymPlan[d];
-    w.day = d;
-    w.also.delete(d);
-    if (cur) w.muscles = cur.map((m) => ({ muscle: m.muscle, exercises: m.exercises.map((x) => ({ ...x })) }));
-    renderGymForm();
-  };
+  const days = w.isNew ? FULL_DAYS.map((n, i) => i).filter((i) => !gymPlan[i]) : [w.day]; // no repeats
+  day.innerHTML = `Day<select${w.isNew ? '' : ' disabled'}>${days.map((i) => `<option value="${i}"${i === w.day ? ' selected' : ''}>${FULL_DAYS[i]}</option>`).join('')}</select>`;
+  day.querySelector('select').onchange = (e) => (w.day = Number(e.target.value));
 
   const seg = el('div', 'seg');
   seg.innerHTML = `<button type="button" class="${w.muscles.length === 1 ? 'on' : ''}">1 muscle</button><button type="button" class="${w.muscles.length === 2 ? 'on' : ''}">2 muscles</button>`;
@@ -708,21 +702,6 @@ function renderGymForm() {
     renderGymForm();
   };
   f.append(day, seg);
-
-  const also = el('div', 'also');
-  also.innerHTML = '<p class="sub">Also use this workout on</p><div class="chips"></div>';
-  DAYS.forEach((name, d) => {
-    if (d === w.day) return;
-    const c = el('button', 'chip' + (w.also.has(d) ? ' on' : ''));
-    c.type = 'button';
-    c.textContent = name;
-    c.onclick = () => {
-      w.also.has(d) ? w.also.delete(d) : w.also.add(d);
-      c.classList.toggle('on');
-    };
-    also.querySelector('.chips').append(c);
-  });
-  f.append(also);
 
   w.muscles.forEach((m, i) => {
     const taken = w.muscles.filter((_, j) => j !== i).map((x) => x.muscle);
@@ -766,7 +745,7 @@ function renderGymForm() {
   const acts = el('div', 'acts');
   acts.innerHTML = '<button type="submit" class="gym-btn">Save</button><button type="button" class="gym-btn ghost next">Save &amp; next day</button><button type="button" class="gym-btn ghost cancel">Cancel</button>';
   acts.querySelector('.next').onclick = () => saveGymForm(true);
-  if (gymPlan[w.day]) {
+  if (!w.isNew) {
     const del = el('button', 'gym-btn danger');
     del.type = 'button';
     del.textContent = 'Remove';
@@ -785,7 +764,7 @@ $('gymForm').onsubmit = (e) => {
   saveGymForm(false);
 };
 
-// Saves the workout to its day and to any "also use" days. With next, opens a blank form for the
+// Saves the workout to its day. With next, opens a blank form for the
 // next weekday that has no workout yet.
 async function saveGymForm(next) {
   const w = gymEditing;
@@ -797,12 +776,11 @@ async function saveGymForm(next) {
       ? 'Each exercise name must be different within a muscle.'
       : '';
   if (problem) return showError(problem);
-  const days = [w.day, ...w.also];
   const buttons = $('gymForm').querySelectorAll('button');
   buttons.forEach((b) => (b.disabled = true));
   try {
-    await Promise.all(days.map((d) => api(`/api/gym/plan/${d}`, { method: 'PUT', body: { muscles } })));
-    days.forEach((d) => (gymPlan[d] = structuredClone(muscles)));
+    await api(`/api/gym/plan/${w.day}`, { method: 'PUT', body: { muscles } });
+    gymPlan[w.day] = muscles;
     gymDay = w.day;
     gymEditing = null;
   } catch (err) {
