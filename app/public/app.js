@@ -1516,28 +1516,18 @@ if (isNative) {
 
 load();
 
-// Opening animation: comet falls from the sky into the logo, greeting rains in. Tap to skip.
+// Opening animation: the logo draws itself, then the name and a greeting rise in. Tap to skip.
 (() => {
   const splash = $('splash');
   const hour = new Date().getHours();
-  const greeting = hour < 5 ? 'Good night' : hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
-  splash.style.setProperty('--horizon', hour < 5 || hour >= 20 ? '#1b2a6b' : hour < 12 ? '#1f6f7a' : hour < 17 ? '#16508f' : '#7a3b5e');
-  $('greet').innerHTML = [...greeting].map((ch, i) => `<span style="--i:${i}">${ch}</span>`).join('');
-  $('sky').innerHTML = Array.from({ length: 45 }, () => {
-    const s = 1 + Math.random() * 2.5;
-    return `<i class="star" style="left:${Math.random() * 100}%;top:${Math.random() * 100}%;width:${s}px;height:${s}px;--o:${0.4 + Math.random() * 0.6};--d:${1.5 + Math.random() * 2}s;--t:${Math.random() * 1.2}s"></i>`;
-  }).join('');
-  const colors = ['#ffd27a', '#7fd9b6', '#ffffff', '#5fb7ff'];
-  $('sparks').innerHTML = Array.from({ length: 18 }, (_, i) => {
-    const a = (i / 18) * Math.PI * 2, r = 90 + Math.random() * 90;
-    return `<i class="spark" style="--x:${Math.cos(a) * r}px;--y:${Math.sin(a) * r}px;--c:${colors[i % 4]}"></i>`;
-  }).join('');
+  $('greet').textContent = hour < 5 ? 'Good night' : hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+  $('wordmark').innerHTML = [...'Daily Pulse'].map((ch, i) => `<span style="--i:${i}">${ch}</span>`).join('');
   const hide = () => {
     splash.classList.add('out');
-    setTimeout(() => splash.remove(), 800);
+    setTimeout(() => splash.remove(), 700);
   };
   splash.onclick = hide;
-  setTimeout(hide, 4300);
+  setTimeout(hide, 4000);
 })();
 
 /* ---------- Push reminder (Android only) ---------- */

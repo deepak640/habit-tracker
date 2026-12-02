@@ -3,23 +3,38 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#041330">
+  <meta name="theme-color" content="#f7f6fc">
   <meta name="color-scheme" content="light">
   <title>Daily Pulse</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <div class="splash" id="splash" aria-hidden="true">
-    <div class="sky" id="sky"></div>
+    <i class="orb o1"></i><i class="orb o2"></i>
     <div class="splash-in">
-      <div class="logo-wrap">
-        <div class="comet"></div>
-        <div class="shock"></div><div class="shock s2"></div>
-        <div class="sparks" id="sparks"></div>
-        <img class="logo" src="logo.png" alt="">
+      <div class="mark">
+        <i class="ripple r1"></i><i class="ripple r2"></i>
+        <svg class="mark-svg" viewBox="0 0 1000 1000">
+          <defs>
+            <linearGradient id="spCard" x1="0" y1="0" x2="0.4" y2="1"><stop offset="0" stop-color="#fcfaff"/><stop offset="1" stop-color="#ebe5fc"/></linearGradient>
+            <linearGradient id="spArc" x1="0.85" y1="0.1" x2="0.1" y2="0.9"><stop offset="0" stop-color="#7a45f0"/><stop offset="0.6" stop-color="#8576f6"/><stop offset="1" stop-color="#c39bff"/></linearGradient>
+            <linearGradient id="spBar" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#c4b0fa"/><stop offset="1" stop-color="#e3dafd"/></linearGradient>
+            <clipPath id="spClip"><circle cx="496" cy="516" r="294"/></clipPath>
+          </defs>
+          <rect class="sp-card" width="1000" height="1000" rx="235" fill="url(#spCard)"/>
+          <path class="sp-track" d="M496 181A335 335 0 0 0 179 625" pathLength="100"/>
+          <path class="sp-arc" d="M496 181A335 335 0 1 1 236 727" pathLength="100"/>
+          <g clip-path="url(#spClip)">
+            <rect class="sp-bar b1" x="319" y="616" width="95" height="220" rx="38"/>
+            <rect class="sp-bar b2" x="439" y="561" width="103" height="275" rx="40"/>
+            <rect class="sp-bar b3" x="568" y="498" width="103" height="338" rx="40"/>
+          </g>
+          <path class="sp-check" d="M421 409L474 466L598 346" pathLength="100"/>
+        </svg>
       </div>
+      <h1 class="wordmark" id="wordmark" aria-label="Daily Pulse"></h1>
       <h2 id="greet" class="greet">Good morning</h2>
-      <p class="tag">Track your habits</p>
+      <p class="tag">Check in. Stay consistent.</p>
     </div>
   </div>
 
