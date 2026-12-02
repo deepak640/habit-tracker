@@ -1524,10 +1524,10 @@ load();
   $('wordmark').innerHTML = [...'Daily Pulse'].map((ch, i) => `<span style="--i:${i}">${ch}</span>`).join('');
   const hide = () => {
     splash.classList.add('out');
-    setTimeout(() => splash.remove(), 700);
+    setTimeout(() => splash.remove(), 500);
   };
   splash.onclick = hide;
-  setTimeout(hide, 4000);
+  setTimeout(hide, 2500);
 })();
 
 /* ---------- Daily notifications (Android, scheduled on the phone, no server needed) ---------- */
