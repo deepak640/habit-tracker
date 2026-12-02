@@ -203,7 +203,6 @@ function renderPulseHome(dates, todayIso) {
   });
 
   $('ringNote').textContent = !habits.length ? '' : n === habits.length ? 'All done. Nice work.' : isToday ? `${habits.length - n} left today` : '';
-  renderPulseList(isToday);
 
   const cta = $('pulseStart');
   $('pulseEmpty').hidden = habits.length > 0;
@@ -217,30 +216,6 @@ function renderPulseHome(dates, todayIso) {
     pulse.dir = 1;
     render();
   };
-}
-
-function renderPulseList(isToday) {
-  const box = $('pulseList');
-  box.innerHTML = '';
-  box.hidden = !habits.length;
-  const dates = weekDates().map(iso);
-  habits.forEach((h, i) => {
-    const on = isDone(h, selected);
-    const row = el('div', 'prow' + (on ? ' done' : ''));
-    row.style.setProperty('--c', color(i)[0]);
-    row.style.setProperty('--cp', color(i)[1]);
-    row.innerHTML = `<button type="button" class="pmain"><span class="hicon sm"></span><span class="pinfo"><span class="name"></span><span class="dots">${dates.map((d) => `<i class="${[isDone(h, d) && 'on', d === selected && 'sel'].filter(Boolean).join(' ')}"></i>`).join('')}</span></span><span class="count">${countIn(h, dates)}/7</span></button><button type="button" class="pcheck" aria-pressed="${on}" aria-label="${on ? 'Mark not done' : 'Mark done'}"${isToday ? '' : ' disabled'}><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>`;
-    row.querySelector('.name').textContent = h.name;
-    row.querySelector('.hicon').textContent = (h.name.trim()[0] || '?').toUpperCase();
-    row.querySelector('.pmain').onclick = () => {
-      pulse.i = i;
-      pulse.on = true;
-      pulse.dir = 1;
-      render();
-    };
-    row.querySelector('.pcheck').onclick = () => toggle(h._id, selected, !on);
-    box.append(row);
-  });
 }
 
 function renderFlow() {
