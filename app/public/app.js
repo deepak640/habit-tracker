@@ -709,87 +709,403 @@ function renderGymReport(dates, todayIso) {
   }
 }
 
+/* ---------- Gym: home, plan, active workout, summary ---------- */
+
+let gymView = 'home'; // home | plan | workout | summary
+// Active workout, in memory only. Every confirmed set is saved to the server as it is done,
+// so closing the app loses nothing; "Resume" picks up at the first unfinished exercise.
+const wk = { i: 0, key: '', reps: 0, touched: false, extra: {}, skipped: new Set() };
+const PRESETS = [8, 10, 12, 15, 20];
+const gymToday = () => iso(new Date());
+const exId = (ex) => `${ex.muscle}|${ex.name}`;
+const planOf = (idx) => (gymPlan[idx] || []).flatMap((m) => m.exercises.map((e) => ({ ...e, muscle: m.muscle })));
+const setLogged = (date, ex, s) => gymLogs.get(gymKey(date, ex.muscle, ex.name, s)) || 0;
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+const muscleTitle = (idx) => (gymPlan[idx] || []).map((m) => cap(m.muscle)).join(' + ');
+
+// Sets shown for an exercise: the plan, plus any extra sets added or already logged.
+function setCount(date, ex) {
+  let hi = -1;
+  for (let s = 0; s < 20; s++) if (setLogged(date, ex, s)) hi = s;
+  return Math.max(ex.sets + (wk.extra[exId(ex)] || 0), hi + 1);
+}
+
+// First set not logged and not skipped, or -1 when the exercise has nothing left.
+function curSet(date, ex) {
+  const n = setCount(date, ex);
+  for (let s = 0; s < n; s++) if (!setLogged(date, ex, s) && !wk.skipped.has(`${exId(ex)}|${s}`)) return s;
+  return -1;
+}
+
+// What one date looks like against that weekday's plan.
+function dayState(date) {
+  const idx = (new Date(date + 'T00:00').getDay() + 6) % 7;
+  const list = planOf(idx);
+  const o = { idx, list, plannedSets: 0, doneSets: 0, sets: 0, reps: 0, exercises: 0, status: list.length ? 'none' : 'rest' };
+  for (const ex of list) {
+    let any = false;
+    o.plannedSets += ex.sets;
+    for (let s = 0; s < setCount(date, ex); s++) {
+      const r = setLogged(date, ex, s);
+      if (!r) continue;
+      any = true;
+      o.sets++;
+      o.reps += r;
+      if (s < ex.sets) o.doneSets++;
+    }
+    if (any) o.exercises++;
+  }
+  if (list.length) o.status = o.doneSets >= o.plannedSets ? 'done' : o.sets ? 'part' : 'none';
+  return o;
+}
+
+// Latest earlier session of an exercise: { date, sets: { setIndex: reps } }.
+function lastSession(muscle, name, before) {
+  let best = null;
+  for (const [k, reps] of gymLogs) {
+    const p = k.split('|');
+    if (p[1] !== muscle || p.slice(2, -1).join('|') !== name || p[0] >= before) continue;
+    if (!best || p[0] > best.date) best = { date: p[0], sets: {} };
+    if (p[0] === best.date) best.sets[Number(p[p.length - 1])] = reps;
+  }
+  return best;
+}
+const lastReps = (prev) => Object.keys(prev.sets).sort((a, b) => a - b).map((s) => prev.sets[s]);
+
+function ringNode(pct, cls, mid) {
+  const d = el('div', 'ring ' + cls);
+  d.innerHTML = `<svg viewBox="0 0 120 120" aria-hidden="true"><circle class="bg" cx="60" cy="60" r="52"/><circle class="fg" cx="60" cy="60" r="52" pathLength="100"/></svg><div class="mid">${mid}</div>`;
+  setRing(d, pct);
+  return d;
+}
+
 function renderGym() {
   const planned = Object.keys(gymPlan).length > 0;
   $('gymEmpty').hidden = planned || !!gymEditing;
   $('gymForm').hidden = !gymEditing;
-  for (const id of ['gymHero', 'gymStrip', 'gymDay']) $(id).hidden = !planned || !!gymEditing;
-  $('gymAdd').hidden = !planned || !!gymEditing || !freeDays().length; // all six days planned
+  if (gymView === 'workout' && !planOf(todayIdx()).length) gymView = 'home';
+  const views = { home: 'gymHome', plan: 'gymPlanView', workout: 'gymWorkout', summary: 'gymSummary' };
+  for (const [v, id] of Object.entries(views)) $(id).hidden = !!gymEditing || !planned || gymView !== v;
   if (gymEditing) return renderGymForm();
   if (!planned) return;
-
-  const stats = DAYS.map((_, i) => gymDayStats(i));
-  const planned_ = stats.reduce((n, x) => n + x.planned, 0);
-  const got = stats.reduce((n, x) => n + x.got, 0);
-  const pct = planned_ ? Math.round((got / planned_) * 100) : 0;
-  $('gymHeroPct').textContent = pct;
-  $('gymHeroBar').style.width = pct + '%';
-  $('gymHeroSub').textContent = `${got} of ${planned_} reps done`;
-
-  const week = gymWeek();
-  const todayI = todayIdx();
-  const strip = $('gymStrip');
-  strip.innerHTML = '';
-  DAYS.forEach((name, i) => {
-    const b = el('button', ['day', i === gymDay && 'sel', i === todayI && 'today', i > todayI && 'future'].filter(Boolean).join(' '));
-    const label = !gymPlan[i] ? '–' : i > todayI ? '' : stats[i].pct + '%';
-    b.innerHTML = `<small>${name}</small><b>${new Date(week[i] + 'T00:00').getDate()}</b><i>${label}</i>`;
-    b.onclick = () => {
-      gymDay = i;
-      renderGym();
-    };
-    strip.append(b);
-  });
-  renderGymDay(week[gymDay], stats[gymDay]);
+  ({ home: renderGymHome, plan: renderGymPlan, workout: renderWorkout, summary: renderSummary })[gymView]();
 }
 
-function renderGymDay(date, st) {
-  const box = $('gymDay');
-  box.innerHTML = '';
-  const muscles = gymPlan[gymDay];
-  const head = el('div', 'gym-head');
-  head.innerHTML = `<div><h2>${FULL_DAYS[gymDay]}</h2><p class="sub"></p></div>${muscles ? '<button type="button" class="gym-edit">Edit</button>' : ''}`;
-  head.querySelector('.sub').textContent = muscles
-    ? `${muscles.map((m) => m.muscle).join(' + ')} · ${st.pct}% done${date < iso(new Date()) ? ' · locked' : ''}`
-    : 'Rest day';
-  if (muscles) head.querySelector('.gym-edit').onclick = () => openGymForm(gymDay);
-  box.append(head);
-  if (!muscles) return;
+function goGym(view) {
+  gymView = view;
+  document.querySelector('.app').scrollTop = 0;
+  $('tab-gym').scrollTop = 0;
+  renderGym();
+}
 
-  const editable = date === iso(new Date()); // only today can be ticked, like habits
-  for (const m of muscles) {
-    const block = el('div', 'gym-muscle');
-    const title = el('h3');
-    title.textContent = m.muscle;
-    block.append(title);
-    for (const e of m.exercises) {
-      const ex = el('div', 'gym-ex');
-      const sets = [];
-      let doneSets = 0;
-      for (let s = 0; s < e.sets; s++) {
-        const reps = gymLogs.get(gymKey(date, m.muscle, e.name, s)) || 0;
-        if (reps) doneSets++;
-        const row = el('div', 'gset' + (reps ? ' done' : ''));
-        row.innerHTML = `<button type="button" class="tick" aria-label="Set ${s + 1} done"><b>${s + 1}</b>${TICK}</button><input type="number" inputmode="numeric" min="0" max="100" aria-label="Set ${s + 1} reps done">`;
-        const tick = row.querySelector('button');
-        const input = row.querySelector('input');
-        input.value = reps || '';
-        input.placeholder = e.reps; // planned reps; type a different number to override
-        tick.disabled = input.disabled = !editable;
-        tick.onclick = () => saveGymSet(date, m.muscle, e.name, s, reps ? 0 : e.reps);
-        input.onchange = () => saveGymSet(date, m.muscle, e.name, s, Math.max(0, Math.min(100, Math.round(Number(input.value)) || 0)));
-        sets.push(row);
-      }
-      ex.innerHTML = '<h4><span></span><small></small></h4>';
-      ex.querySelector('span').textContent = e.name;
-      ex.querySelector('small').textContent = `${doneSets}/${e.sets} sets · ${e.reps} reps`;
-      const grid = el('div', 'gsets');
-      grid.append(...sets);
-      ex.append(grid);
-      block.append(ex);
-    }
-    box.append(block);
+/* Home */
+
+function renderGymHome() {
+  const box = $('gymHome');
+  box.innerHTML = '';
+  const week = gymWeek();
+  const states = week.map(dayState);
+  const ti = todayIdx();
+  const planned = states.filter((s) => s.status !== 'rest').length;
+  const done = states.filter((s) => s.status === 'done').length;
+  const sum = (k) => states.reduce((n, s) => n + s[k], 0);
+
+  const head = el('div', 'pulse-head');
+  head.innerHTML = '<p class="sub">Your training, planned and tracked.</p>';
+
+  const ring = el('section', 'card ring-card');
+  ring.append(ringNode(planned ? Math.round((done / planned) * 100) : 0, '', `<b>${done}/${planned}</b><small>Workouts this week</small>`));
+  const stats = el('div', 'gstats');
+  stats.innerHTML = `<div><b>${sum('exercises')}</b><small>Exercises</small></div><div><b>${sum('sets')}</b><small>Sets done</small></div><div><b>${sum('reps')}</b><small>Total reps</small></div>`;
+  ring.append(stats);
+
+  const cal = el('section', 'card week-card');
+  cal.innerHTML = `<div class="week-head"><h3>This Week</h3><span class="sub">${done} of ${planned} workouts</span></div>`;
+  const row = el('div', 'gcal');
+  states.forEach((s, i) => {
+    const c = el('div', 'gday ' + s.status + (i === ti ? ' today' : '') + (i > ti ? ' future' : ''));
+    c.innerHTML = `<small>${DAYS[i]}</small><i>${s.status === 'done' ? TICK : s.status === 'rest' ? '–' : ''}</i>`;
+    c.setAttribute('aria-label', `${FULL_DAYS[i]}: ${s.status === 'rest' ? 'rest' : s.status === 'done' ? 'done' : s.status === 'part' ? 'in progress' : 'planned'}`);
+    row.append(c);
+  });
+  cal.append(row);
+
+  const today = states[ti];
+  const card = el('section', 'card gtoday');
+  if (today.status === 'rest') {
+    card.innerHTML = '<h3>Today\'s Workout</h3><p class="sub">Rest day. Recover well.</p>';
+  } else {
+    const pct = today.plannedSets ? Math.min(100, Math.round((today.doneSets / today.plannedSets) * 100)) : 0;
+    const label = today.status === 'done' ? 'Review Workout' : today.status === 'part' ? 'Resume Workout' : 'Start Workout';
+    card.innerHTML = `<h3>Today's Workout</h3><div class="gt-main"><span class="hicon sm">${TICK.replace('<svg', '<svg class="g"')}</span><div><b></b><small>${today.list.length} exercises · ${today.plannedSets} sets</small></div></div><div class="bar"><i style="width:${pct}%"></i></div><button type="button" class="cta"><span>${label}</span></button>`;
+    card.querySelector('b').textContent = muscleTitle(ti);
+    card.querySelector('.hicon').innerHTML = '<svg viewBox="0 0 24 24"><path d="M6.5 6.5v11M17.5 6.5v11M3.5 9v6M20.5 9v6M6.5 12h11"/></svg>';
+    card.querySelector('.cta').onclick = () => {
+      if (today.status === 'done') return goGym('summary');
+      const first = today.list.findIndex((e) => curSet(gymToday(), e) !== -1);
+      wk.i = Math.max(0, first);
+      wk.key = '';
+      goGym('workout');
+    };
   }
+
+  const qa = el('section', 'gquick');
+  qa.innerHTML = '<h3>Quick Actions</h3><div class="gq"><button type="button" id="gqPlan"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="3"/><path d="M8 3v4M16 3v4M4 10h16"/></svg><span>Workout Plan</span></button><button type="button" id="gqProg"><svg viewBox="0 0 24 24"><path d="M5 20V11M12 20V4M19 20v-6"/></svg><span>Gym Progress</span></button></div>';
+  qa.querySelector('#gqPlan').onclick = () => goGym('plan');
+  qa.querySelector('#gqProg').onclick = () => document.querySelector('#tabbar button[data-tab="overall"]').click();
+
+  box.append(head, ring, cal, card, qa);
+}
+
+/* Plan */
+
+function renderGymPlan() {
+  const box = $('gymPlanView');
+  box.innerHTML = '';
+  const top = el('div', 'flow-top');
+  top.innerHTML = '<button type="button" class="icon-btn" aria-label="Back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><b>Workout Plan</b><span></span>';
+  top.querySelector('button').onclick = () => goGym('home');
+  box.append(top);
+  const list = el('section', 'card plist');
+  FULL_DAYS.forEach((name, i) => {
+    const m = gymPlan[i];
+    const r = el('button', 'plan-row' + (m ? '' : ' rest'));
+    r.disabled = i >= PLAN_DAYS && !m; // Sunday stays a rest day
+    const n = m ? m.reduce((t, x) => t + x.exercises.length, 0) : 0;
+    r.innerHTML = `<span class="pd"></span><span class="pi"><b></b><small></small></span><span class="pc">${m ? '›' : i < PLAN_DAYS ? '+' : ''}</span>`;
+    r.querySelector('.pd').textContent = DAYS[i];
+    r.querySelector('b').textContent = m ? muscleTitle(i) : 'Rest';
+    r.querySelector('small').textContent = m ? `${n} exercise${n === 1 ? '' : 's'}` : i < PLAN_DAYS ? 'Tap to add a workout' : 'Rest day';
+    r.onclick = () => (m ? openGymForm(i) : startFrom(i));
+    list.append(r);
+  });
+  box.append(list);
+}
+
+/* Bottom sheet */
+
+function openSheet(title, build) {
+  const wrap = el('div', 'sheet-wrap');
+  const sheet = el('div', 'sheet');
+  sheet.setAttribute('role', 'dialog');
+  sheet.setAttribute('aria-label', title);
+  const head = el('div', 'sheet-head');
+  head.innerHTML = '<h3></h3><button type="button" class="icon-btn" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>';
+  head.querySelector('h3').textContent = title;
+  const close = () => {
+    wrap.classList.add('out');
+    setTimeout(() => wrap.remove(), 200);
+  };
+  head.querySelector('button').onclick = close;
+  wrap.onclick = (e) => e.target === wrap && close();
+  sheet.append(head);
+  build(sheet, close);
+  wrap.append(sheet);
+  document.body.append(wrap);
+  return close;
+}
+
+// Reps stepper with presets, shared by the active set and the edit sheet.
+function stepper(get, set, target) {
+  const box = el('div', 'stepper-box');
+  const draw = () => {
+    const v = get();
+    const presets = [...new Set([...PRESETS, target])].sort((a, b) => a - b);
+    box.innerHTML = `<div class="stepper"><button type="button" class="m" aria-label="One less rep">−</button><label><input type="number" inputmode="numeric" min="1" max="100" aria-label="Reps"><small>reps</small></label><button type="button" class="p" aria-label="One more rep">+</button></div><div class="presets">${presets.map((n) => `<button type="button" class="${n === v ? 'on' : ''}">${n}</button>`).join('')}</div>`;
+    const input = box.querySelector('input');
+    input.value = v;
+    box.querySelector('.m').onclick = () => (set(Math.max(1, get() - 1)), draw());
+    box.querySelector('.p').onclick = () => (set(Math.min(100, get() + 1)), draw());
+    input.onchange = () => (set(Math.max(1, Math.min(100, Math.round(Number(input.value)) || 1))), draw());
+    box.querySelectorAll('.presets button').forEach((b) => (b.onclick = () => (set(Number(b.textContent)), draw())));
+  };
+  draw();
+  return box;
+}
+
+function editSetSheet(date, ex, s) {
+  let v = setLogged(date, ex, s);
+  openSheet(`Edit Set ${s + 1}`, (sheet, close) => {
+    sheet.append(stepper(() => v, (n) => (v = n), ex.reps));
+    const acts = el('div', 'sheet-acts');
+    acts.innerHTML = '<button type="button" class="btn ghost">Clear set</button><button type="button" class="btn primary">Save</button>';
+    acts.children[0].onclick = () => (saveGymSet(date, ex.muscle, ex.name, s, 0), close());
+    acts.children[1].onclick = () => (saveGymSet(date, ex.muscle, ex.name, s, v), close());
+    sheet.append(acts);
+  });
+}
+
+/* Active workout */
+
+function renderWorkout() {
+  const box = $('gymWorkout');
+  box.innerHTML = '';
+  const date = gymToday();
+  const list = planOf(todayIdx());
+  wk.i = Math.max(0, Math.min(wk.i, list.length - 1));
+  const ex = list[wk.i];
+  const id = exId(ex);
+  const finished = list.filter((e) => curSet(date, e) === -1).length;
+  const cs = curSet(date, ex);
+  const n = setCount(date, ex);
+  const prev = lastSession(ex.muscle, ex.name, date);
+  const prevReps = prev ? lastReps(prev) : [];
+
+  // Suggestion for the current set: same set last time, else the last set they did, else the plan.
+  if (cs !== -1 && wk.key !== `${id}|${cs}`) {
+    wk.key = `${id}|${cs}`;
+    wk.reps = prev ? prev.sets[cs] ?? prevReps[prevReps.length - 1] : ex.reps;
+    wk.touched = false;
+  }
+
+  const top = el('div', 'flow-top');
+  top.innerHTML = '<button type="button" class="icon-btn" aria-label="Back to Gym"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><b></b><span class="sub"></span>';
+  top.querySelector('b').textContent = muscleTitle(todayIdx());
+  top.querySelector('.sub').textContent = `${wk.i + 1} of ${list.length}`;
+  top.querySelector('button').onclick = () => goGym('home');
+  const bar = el('div', 'bar');
+  bar.innerHTML = `<i style="width:${(finished / list.length) * 100}%"></i>`;
+
+  const card = el('article', 'card wcard');
+  card.innerHTML = '<div class="wname"><div><h2></h2><small></small></div></div><p class="wlast" hidden></p><div class="wsets"></div><div class="wctl"></div>';
+  card.querySelector('h2').textContent = ex.name;
+  card.querySelector('small').textContent = `${cap(ex.muscle)} · ${ex.sets} sets · Target ${ex.reps} reps`;
+  const last = card.querySelector('.wlast');
+  last.hidden = !prev;
+  if (prev) last.textContent = `Last time: ${prevReps.join(', ')} reps`;
+
+  const sets = card.querySelector('.wsets');
+  for (let s = 0; s < n; s++) {
+    const r = setLogged(date, ex, s);
+    const skipped = wk.skipped.has(`${id}|${s}`);
+    const row = el(r || skipped ? 'button' : 'div', 'wset' + (r ? ' done' : skipped ? ' skip' : s === cs ? ' cur' : ''));
+    if (r) {
+      row.innerHTML = `<span class="wchk">${TICK}</span><span>Set ${s + 1}</span><b>${r} reps</b><small>Edit</small>`;
+      row.onclick = () => editSetSheet(date, ex, s);
+    } else if (skipped) {
+      row.innerHTML = `<span class="wchk"></span><span>Set ${s + 1}</span><b>Skipped</b><small>Undo</small>`;
+      row.onclick = () => (wk.skipped.delete(`${id}|${s}`), wk.key = '', renderWorkout());
+    } else {
+      row.innerHTML = `<span class="wchk"></span><span>Set ${s + 1}</span><b>${s === cs ? 'Now' : ''}</b>`;
+    }
+    sets.append(row);
+  }
+
+  const ctl = card.querySelector('.wctl');
+  const lastLogged = [...Array(n).keys()].reverse().find((s) => setLogged(date, ex, s));
+  if (cs !== -1) {
+    const tag = el('p', 'wtag' + (wk.touched ? ' adj' : ''));
+    tag.textContent = wk.touched ? `Set ${cs + 1} · adjusted` : prev ? `Set ${cs + 1} · suggested from last time` : `Set ${cs + 1} · suggested from your plan`;
+    const st = stepper(() => wk.reps, (v) => ((wk.reps = v), (wk.touched = true), (tag.textContent = `Set ${cs + 1} · adjusted`), tag.classList.add('adj')), ex.reps);
+    const mark = el('button', 'cta');
+    mark.type = 'button';
+    mark.innerHTML = `${TICK}<span>Mark Set ${cs + 1} Done</span>`;
+    mark.onclick = () => {
+      wk.key = '';
+      saveGymSet(date, ex.muscle, ex.name, cs, wk.reps);
+    };
+    ctl.append(tag, st, mark);
+  } else {
+    const p = el('p', 'wtag');
+    p.textContent = 'Nothing left on this exercise.';
+    ctl.append(p);
+  }
+  const small = el('div', 'wsmall');
+  small.innerHTML = '<button type="button" class="skipset">Skip set</button><button type="button" class="repeat">Repeat last</button><button type="button" class="undo">Undo last</button><button type="button" class="addset">+ Add set</button>';
+  small.querySelector('.skipset').hidden = cs === -1;
+  small.querySelector('.skipset').onclick = () => (wk.skipped.add(`${id}|${cs}`), wk.key = '', renderWorkout());
+  small.querySelector('.repeat').disabled = lastLogged === undefined || cs === -1;
+  small.querySelector('.repeat').onclick = () => (wk.key = '', saveGymSet(date, ex.muscle, ex.name, cs, setLogged(date, ex, lastLogged)));
+  small.querySelector('.undo').disabled = lastLogged === undefined;
+  small.querySelector('.undo').onclick = () => (wk.key = '', saveGymSet(date, ex.muscle, ex.name, lastLogged, 0));
+  small.querySelector('.addset').disabled = n >= 20;
+  small.querySelector('.addset').onclick = () => ((wk.extra[id] = (wk.extra[id] || 0) + 1), (wk.key = ''), renderWorkout());
+  ctl.append(small);
+
+  const nav = el('div', 'flow-nav');
+  const lastEx = wk.i === list.length - 1;
+  nav.innerHTML = `<button type="button" class="btn ghost">Back</button><button type="button" class="btn primary"></button>`;
+  nav.children[0].disabled = wk.i === 0;
+  nav.children[0].onclick = () => ((wk.i -= 1), (wk.key = ''), renderWorkout());
+  nav.children[1].innerHTML = lastEx ? `${TICK}<span>Finish Workout</span>` : '<span>Next Exercise</span><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>';
+  nav.children[1].onclick = () => (lastEx ? goGym('summary') : ((wk.i += 1), (wk.key = ''), renderWorkout()));
+
+  box.append(top, bar, card, nav);
+}
+
+/* Summary */
+
+function renderSummary() {
+  const box = $('gymSummary');
+  box.innerHTML = '';
+  const date = gymToday();
+  const st = dayState(date);
+  const ti = todayIdx();
+  const done = st.list.filter((e) => setCount(date, e) && [...Array(setCount(date, e)).keys()].some((s) => setLogged(date, e, s)));
+  const unfinished = st.list.length - done.length;
+
+  // Compare with the latest earlier day that trained any of today's muscles.
+  const muscles = (gymPlan[ti] || []).map((m) => m.muscle);
+  const repsOn = (d) => {
+    let t = 0;
+    for (const [k, r] of gymLogs) {
+      const p = k.split('|');
+      if (p[0] === d && muscles.includes(p[1])) t += r;
+    }
+    return t;
+  };
+  let prevDate = null;
+  for (const k of gymLogs.keys()) {
+    const p = k.split('|');
+    if (p[0] < date && muscles.includes(p[1]) && (!prevDate || p[0] > prevDate)) prevDate = p[0];
+  }
+
+  const hero = el('div', 'sum-hero');
+  hero.innerHTML = `<span class="sum-ok">${TICK}</span><h2>${st.status === 'done' ? 'Workout Complete' : 'Workout Saved'}</h2><p class="sub"></p>`;
+  hero.querySelector('p').textContent = st.sets ? muscleTitle(ti) : 'No sets recorded yet';
+
+  const tiles = el('section', 'card sum-tiles');
+  tiles.innerHTML = `<div><b>${done.length}</b><small>Exercises</small></div><div><b>${st.sets}</b><small>Sets</small></div><div><b>${st.reps}</b><small>Total reps</small></div>`;
+
+  const hi = el('section', 'card insight');
+  const rows = [];
+  if (unfinished) rows.push(['Not finished', `${unfinished} exercise${unfinished === 1 ? '' : 's'}`, 'left as they are']);
+  if (prevDate) {
+    const d = st.reps - repsOn(prevDate);
+    rows.push(['Vs last session', `${d > 0 ? '+' : d < 0 ? '−' : ''}${Math.abs(d)} reps`, fmt(new Date(prevDate + 'T00:00'), { weekday: 'short', month: 'short', day: 'numeric' })]);
+  } else rows.push(['Vs last session', 'First one', 'Nothing to compare yet']);
+  rows.forEach(([a, b, c]) => {
+    const r = el('div', 'irow');
+    r.innerHTML = '<span class="idot"></span><span class="itext"><small></small><b></b></span><span class="isub"></span>';
+    r.querySelector('small').textContent = a;
+    r.querySelector('b').textContent = b;
+    r.querySelector('.isub').textContent = c;
+    hi.append(r);
+  });
+
+  const exs = el('section', 'card insight');
+  done.forEach((e) => {
+    const logged = [...Array(setCount(date, e)).keys()].map((s) => setLogged(date, e, s)).filter(Boolean);
+    const r = el('div', 'irow');
+    r.innerHTML = '<span class="itext"><small></small><b></b></span><span class="isub"></span>';
+    r.querySelector('small').textContent = cap(e.muscle);
+    r.querySelector('b').textContent = e.name;
+    r.querySelector('.isub').textContent = `${logged.length}/${e.sets} sets · ${logged.join(', ')}`;
+    exs.append(r);
+  });
+
+  const acts = el('div', 'flow-nav');
+  acts.innerHTML = '<button type="button" class="btn ghost">View Progress</button><button type="button" class="btn primary">Done</button>';
+  acts.children[0].onclick = () => document.querySelector('#tabbar button[data-tab="overall"]').click();
+  acts.children[1].onclick = () => goGym('home');
+  const back = el('button', 'wback');
+  back.type = 'button';
+  back.textContent = 'Back to workout';
+  back.onclick = () => ((wk.i = 0), (wk.key = ''), goGym('workout'));
+
+  box.append(hero, tiles, hi);
+  if (done.length) box.append(exs);
+  box.append(acts, back);
 }
 
 async function saveGymSet(date, muscle, exercise, set, reps) {
@@ -806,7 +1122,38 @@ async function saveGymSet(date, muscle, exercise, set, reps) {
   }
 }
 
-function openGymForm(day) {
+/* Starter templates: prefill the plan form, nothing is saved until Save. */
+
+const STARTERS = [
+  { name: 'Chest + Triceps', muscles: [{ muscle: 'chest', exercises: ['Bench press', 'Incline dumbbell press', 'Cable fly'] }, { muscle: 'triceps', exercises: ['Triceps pushdown', 'Overhead extension', 'Dips'] }] },
+  { name: 'Back + Biceps', muscles: [{ muscle: 'back', exercises: ['Lat pulldown', 'Seated row', 'Barbell row'] }, { muscle: 'biceps', exercises: ['Barbell curl', 'Hammer curl', 'Preacher curl'] }] },
+  { name: 'Shoulders', muscles: [{ muscle: 'shoulders', exercises: ['Shoulder press', 'Lateral raise', 'Rear delt fly'] }] },
+  { name: 'Legs', muscles: [{ muscle: 'legs', exercises: ['Squat', 'Leg press', 'Leg curl'] }] },
+];
+
+function startFrom(day) {
+  const free = freeDays();
+  if (!free.length) return;
+  const d = free.includes(day) ? day : free[0];
+  openSheet('New workout', (sheet, close) => {
+    const list = el('div', 'sheet-list');
+    const scratch = el('button', 'sheet-item');
+    scratch.innerHTML = '<b>Start from scratch</b><small>Pick muscles and exercises yourself</small>';
+    scratch.onclick = () => (close(), openGymForm(d));
+    list.append(scratch);
+    STARTERS.forEach((t) => {
+      const b = el('button', 'sheet-item');
+      b.innerHTML = '<b></b><small></small>';
+      b.querySelector('b').textContent = t.name;
+      b.querySelector('small').textContent = `Starter template · ${t.muscles.reduce((n, m) => n + m.exercises.length, 0)} exercises`;
+      b.onclick = () => (close(), openGymForm(d, t));
+      list.append(b);
+    });
+    sheet.append(list);
+  });
+}
+
+function openGymForm(day, tpl) {
   const cur = gymPlan[day];
   const free = freeDays();
   if (!cur && !free.length) return;
@@ -815,7 +1162,9 @@ function openGymForm(day) {
     isNew: !cur,
     muscles: cur
       ? cur.map((m) => ({ muscle: m.muscle, exercises: m.exercises.map((e) => ({ ...e })) }))
-      : [{ muscle: 'chest', exercises: blankExercises() }],
+      : tpl
+        ? tpl.muscles.map((m) => ({ muscle: m.muscle, exercises: m.exercises.map((name) => ({ ...newExercise(), name })) }))
+        : [{ muscle: 'chest', exercises: blankExercises() }],
   };
   for (const m of w.muscles) while (m.exercises.length < MIN_EXERCISES) m.exercises.push(newExercise());
   gymEditing = w;
@@ -960,8 +1309,7 @@ async function removeGymDay() {
   renderGym();
 }
 
-$('gymFirst').onclick = () => openGymForm(gymDay);
-$('gymAdd').onclick = () => openGymForm(gymDay);
+$('gymFirst').onclick = () => startFrom(gymDay);
 
 /* ---------- Wiring ---------- */
 
