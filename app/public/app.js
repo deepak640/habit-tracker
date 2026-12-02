@@ -204,6 +204,8 @@ function renderPulseHome(dates, todayIso) {
 
   $('ringNote').textContent = !habits.length ? '' : n === habits.length ? 'All done. Nice work.' : isToday ? `${habits.length - n} left today` : '';
 
+  renderInsights(todayIso);
+
   const cta = $('pulseStart');
   $('pulseEmpty').hidden = habits.length > 0;
   cta.hidden = !habits.length || selected > todayIso;
@@ -216,6 +218,45 @@ function renderPulseHome(dates, todayIso) {
     pulse.dir = 1;
     render();
   };
+}
+
+// Extra home content, all derived from existing done-or-not-done data.
+function renderInsights(todayIso) {
+  $('tiles').hidden = $('insight').hidden = !habits.length;
+  if (!habits.length) return;
+  // Streak of days with every habit done; today only counts once it is complete.
+  let streak = 0;
+  let d = new Date(todayIso + 'T00:00');
+  if (dayPct(todayIso) < 100) d = addDays(d, -1);
+  while (dayPct(iso(d)) === 100 && streak < 400) {
+    streak++;
+    d = addDays(d, -1);
+  }
+  $('tStreak').textContent = `${streak} day${streak === 1 ? '' : 's'}`;
+  $('tWeek').textContent = weekPct(weekStart) + '%';
+
+  const dates = weekDates().map(iso);
+  const ranked = habits.map((h, i) => ({ h, i, n: countIn(h, dates) })).sort((a, b) => b.n - a.n);
+  const rows = [];
+  const yIso = iso(addDays(new Date(todayIso + 'T00:00'), -1));
+  const yDone = habits.filter((h) => isDone(h, yIso)).length;
+  rows.push(['Yesterday', `${dayPct(yIso)}%`, `${yDone} of ${habits.length} habits done`, null]);
+  if (habits.length > 1 && ranked[0].n > 0) {
+    rows.push(['Strongest this week', ranked[0].h.name, `${ranked[0].n}/7 days`, ranked[0].i]);
+    const low = ranked[ranked.length - 1];
+    if (low.n < ranked[0].n) rows.push(['Needs a nudge', low.h.name, `${low.n}/7 days`, low.i]);
+  }
+  const box = $('insight');
+  box.innerHTML = '';
+  rows.forEach(([label, main, sub, ci]) => {
+    const r = el('div', 'irow');
+    if (ci !== null) r.style.setProperty('--c', color(ci)[0]);
+    r.innerHTML = '<span class="idot"></span><span class="itext"><small></small><b></b></span><span class="isub"></span>';
+    r.querySelector('small').textContent = label;
+    r.querySelector('b').textContent = main;
+    r.querySelector('.isub').textContent = sub;
+    box.append(r);
+  });
 }
 
 function renderFlow() {

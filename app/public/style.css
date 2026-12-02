@@ -400,3 +400,18 @@ button { font: inherit; color: inherit; cursor: pointer; border: 0; background: 
 .btn { display: flex; align-items: center; justify-content: center; gap: 6px; padding: 15px; border-radius: 18px; font-weight: 600; font-size: 16px; }
 .btn.ghost { background: var(--card); box-shadow: var(--shadow); }
 .btn:disabled { opacity: 0.4; cursor: default; }
+
+/* Today highlights */
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.tiles[hidden], .insight[hidden] { display: none; }
+.tile { display: grid; gap: 4px; padding: 14px 16px; }
+.tile small { font-size: 12px; color: var(--muted); }
+.tile b { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; color: var(--accent); font-variant-numeric: tabular-nums; }
+.insight { padding: 4px 16px; }
+.irow { --c: var(--accent); display: flex; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); }
+.irow:first-child { border-top: 0; }
+.idot { width: 10px; height: 10px; flex: none; border-radius: 50%; background: var(--c); }
+.itext { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.itext small { font-size: 12px; color: var(--muted); }
+.itext b { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.isub { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
