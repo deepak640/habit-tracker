@@ -531,7 +531,9 @@ function overallWeekly(body, dates, ds, todayIso) {
     const future = date > todayIso;
     const p = future ? null : dayPct(date);
     const t = el('button', 'dtile' + (future ? ' future' : p > 0 ? ' on' : '') + (date === todayIso ? ' today' : ''));
-    t.innerHTML = `<i></i><b>${DAYS[i]}</b><small>${fmt(d, { month: 'short' })} ${d.getDate()}</small><em>${future ? '–' : p + '%'}</em>`;
+    t.style.setProperty('--p', (future ? 0 : p) + '%');
+    t.setAttribute('aria-label', `${DAYS[i]} ${d.getDate()}, ${future ? 'not yet' : p + '%'}`);
+    t.innerHTML = `<span class="dn"><b>${DAYS[i]}</b><small>${d.getDate()}</small></span><em>${future ? '–' : p + '%'}</em>`;
     t.onclick = () => {
       selected = date;
       view = 'daily';

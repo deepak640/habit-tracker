@@ -512,17 +512,20 @@ button { font: inherit; color: inherit; cursor: pointer; border: 0; background: 
 .panel-head h2 { font-size: 18px; }
 
 .dtiles { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
-.dtile { display: grid; justify-items: center; gap: 2px; padding: 10px 0 8px; border-radius: 14px; background: rgba(31, 36, 48, 0.03); min-width: 0; }
-.dtile i { width: 14px; height: 14px; border-radius: 50%; background: #d4d3dc; margin-bottom: 4px; }
-.dtile.on { background: var(--accent-soft); }
-.dtile.on i { background: #8f82ee; }
-.dtile b { font-size: 12px; font-weight: 700; }
-.dtile small { font-size: 9.5px; color: var(--muted); }
-.dtile em { font-style: normal; font-size: 12px; font-weight: 700; color: var(--accent); margin-top: 3px; font-variant-numeric: tabular-nums; }
-.dtile:not(.on) em { color: var(--muted); }
+.dtile { --p: 0%; position: relative; overflow: hidden; isolation: isolate; display: grid; grid-template-rows: 1fr auto; justify-items: center; align-items: end; gap: 8px; height: 112px; padding: 10px 0 9px; border-radius: 16px; background: rgba(31, 36, 48, 0.04); min-width: 0; transition: transform 0.15s var(--ease); }
+.dtile:active { transform: scale(0.96); }
+.dtile::before { content: ""; position: absolute; left: 0; right: 0; bottom: 0; z-index: -1; height: var(--p); background: linear-gradient(180deg, #c9c2f8, #a99ef2); border-radius: 0 0 16px 16px; transition: height 0.5s var(--ease); }
+.dtile[style*="--p: 100%"]::before { border-radius: 16px; }
+.dn { display: grid; justify-items: center; gap: 1px; align-self: start; }
+.dn b { font-size: 12px; font-weight: 700; }
+.dn small { font-size: 15px; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
+.dtile em { font-style: normal; font-size: 12px; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; }
+.dtile.on em, .dtile.on .dn small { color: #2f2790; }
 .dtile.future { background: transparent; box-shadow: inset 0 0 0 1.5px var(--track); }
-.dtile.future i { background: transparent; box-shadow: inset 0 0 0 1.5px #cfcde0; }
-.dtile.today { box-shadow: inset 0 0 0 1.5px var(--accent); }
+.dtile.future .dn b, .dtile.future .dn small { color: #b3b1c4; }
+.dtile.today { box-shadow: inset 0 0 0 2px var(--accent); }
+.dtile.today .dn b { color: var(--accent); }
+.dtile.today::after { content: ""; position: absolute; top: 5px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
 
 .trend { width: 100%; height: auto; display: block; overflow: visible; }
 .trend .gl { stroke: var(--line); stroke-width: 1; }
