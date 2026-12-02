@@ -90,10 +90,8 @@ button { font: inherit; color: inherit; cursor: pointer; border: 0; background: 
 /* Tabs */
 .tab { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; flex: 1; min-height: 0; align-content: start; padding: 8px 10px; margin: -8px -10px; overflow-y: auto; overscroll-behavior: none; -webkit-overflow-scrolling: touch; overflow-x: hidden; }
 #tab-dashboard { grid-template-rows: none; }
-#tab-control { grid-template-rows: auto minmax(0, 1fr); overflow: hidden; }
-#tab-control.has-remind { grid-template-rows: auto auto minmax(0, 1fr); }
+#tab-control { grid-template-rows: none; }
 #tab-diet { grid-template-rows: minmax(0, 1fr) auto; overflow: hidden; }
-#tab-control .list { overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; align-self: start; max-height: 100%; }
 .tab[hidden] { display: none; }
 .app { padding-bottom: 110px; }
 
@@ -616,3 +614,16 @@ button { font: inherit; color: inherit; cursor: pointer; border: 0; background: 
 .hbd-cells i { height: 26px; border-radius: 9px; background: #e6e5ee; }
 .hbd-cells i.on { background: var(--c); }
 .hbd-cells i.future { background: transparent; box-shadow: inset 0 0 0 1.5px #dcdae8; }
+
+/* Daily notifications */
+.remind[hidden], .notifs[hidden] { display: none; }
+.notifs { padding: 6px 16px; }
+.notifs-head { display: grid; gap: 2px; padding: 12px 0 8px; }
+.notifs-head b { font-size: 16px; }
+.notifs-head small { color: var(--muted); font-size: 12px; }
+.nrow { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); }
+.nrow .nt { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.nrow .nt b { font-size: 15px; font-weight: 600; }
+.nrow .nt small { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nrow input[type=time] { flex: none; font: inherit; font-weight: 600; color: var(--ink); border: 0; outline: 0; border-radius: 12px; padding: 8px 10px; background: var(--track); }
+.nrow input[type=time]:disabled { opacity: 0.4; }

@@ -1530,6 +1530,87 @@ load();
   setTimeout(hide, 4000);
 })();
 
+/* ---------- Daily notifications (Android, scheduled on the phone, no server needed) ---------- */
+
+(() => {
+  const LN = window.Capacitor?.Plugins?.LocalNotifications;
+  if (!LN || window.Capacitor.getPlatform() !== 'android') return;
+  $('notifs').hidden = false;
+
+  const DEFAULTS = [
+    { id: 101, label: 'Morning', time: '08:00', on: false, title: 'Good morning', body: "A new day. Take a look at today's habits." },
+    { id: 102, label: 'Evening', time: '18:00', on: false, title: 'Evening check', body: 'How are your habits going today?' },
+    { id: 103, label: 'Bedtime', time: '22:00', on: true, title: 'Daily Pulse', body: "Hey, fill in today's work done." },
+  ];
+  const KEY = 'dailyNotifs';
+  const saved = JSON.parse(localStorage.getItem(KEY) || '{}');
+  // Only time and on/off are user settings; wording stays with the app.
+  const list = DEFAULTS.map((d) => ({ ...d, ...(saved[d.id] || {}) }));
+  const persist = () => localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(list.map((n) => [n.id, { time: n.time, on: n.on }]))));
+
+  async function allowed(ask) {
+    let p = await LN.checkPermissions();
+    if (p.display !== 'granted' && ask) p = await LN.requestPermissions();
+    return p.display === 'granted';
+  }
+
+  // Cancel every daily notification, then schedule the ones that are on. Safe to run repeatedly.
+  async function apply() {
+    try {
+      await LN.cancel({ notifications: list.map((n) => ({ id: n.id })) });
+      const on = list.filter((n) => n.on);
+      if (!on.length || !(await allowed(false))) return;
+      await LN.schedule({
+        notifications: on.map((n) => {
+          const [hour, minute] = n.time.split(':').map(Number);
+          return { id: n.id, title: n.title, body: n.body, schedule: { on: { hour, minute }, allowWhileIdle: true } };
+        }),
+      });
+    } catch (e) {
+      console.error(e);
+      showError("Couldn't schedule notifications.");
+    }
+  }
+
+  function paint() {
+    const box = $('notifRows');
+    box.innerHTML = '';
+    list.forEach((n) => {
+      const row = el('div', 'nrow');
+      row.innerHTML = `<span class="nt"><b></b><small></small></span><input type="time" aria-label="Time"><button type="button" class="switch" role="switch" aria-checked="${n.on}" aria-label="On"><i></i></button>`;
+      row.querySelector('b').textContent = n.label;
+      row.querySelector('small').textContent = n.body;
+      const t = row.querySelector('input');
+      t.value = n.time;
+      t.disabled = !n.on;
+      t.onchange = () => {
+        if (!t.value) return (t.value = n.time);
+        n.time = t.value;
+        persist();
+        apply();
+      };
+      row.querySelector('.switch').onclick = async () => {
+        if (!n.on && !(await allowed(true))) return showError('Allow notifications for Habits in Android settings.');
+        n.on = !n.on;
+        persist();
+        paint();
+        apply();
+      };
+      box.append(row);
+    });
+  }
+
+  paint();
+  (async () => {
+    // First launch: the bedtime reminder is on by default, so ask for permission once.
+    if (!saved[103]) {
+      await allowed(true);
+      persist();
+    }
+    apply();
+  })();
+})();
+
 /* ---------- Push reminder (Android only) ---------- */
 
 (() => {
