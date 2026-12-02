@@ -1530,11 +1530,21 @@ load();
   setTimeout(hide, 2500);
 })();
 
+/* ---------- Notifications master switch ---------- */
+// Notifications are switched off for now. Set to true to bring back the Control cards
+// (hourly reminder and daily notifications). While false, the app cancels anything it scheduled earlier.
+const NOTIFICATIONS_ENABLED = false;
+
 /* ---------- Daily notifications (Android, scheduled on the phone, no server needed) ---------- */
 
 (() => {
   const LN = window.Capacitor?.Plugins?.LocalNotifications;
   if (!LN || window.Capacitor.getPlatform() !== 'android') return;
+  if (!NOTIFICATIONS_ENABLED) {
+    // Clear what an earlier version scheduled on this phone.
+    LN.cancel({ notifications: [101, 102, 103].map((id) => ({ id })) }).catch(() => {});
+    return;
+  }
   $('notifs').hidden = false;
 
   const DEFAULTS = [
@@ -1616,6 +1626,16 @@ load();
 (() => {
   const Push = window.Capacitor?.Plugins?.PushNotifications;
   if (!Push || window.Capacitor.getPlatform() !== 'android') return; // no plugin in a plain browser
+  if (!NOTIFICATIONS_ENABLED) {
+    // Tell the server to stop sending the hourly reminder to this phone.
+    const old = JSON.parse(localStorage.getItem('reminder') || '{}');
+    if (old.token && old.on) {
+      api('/api/push', { method: 'PUT', body: { token: old.token, enabled: false, everyHours: old.every || 3, tzOffset: new Date().getTimezoneOffset() } })
+        .then(() => localStorage.setItem('reminder', JSON.stringify({ ...old, on: false })))
+        .catch(console.error);
+    }
+    return;
+  }
   $('remind').hidden = false;
   $('tab-control').classList.add('has-remind');
 
