@@ -123,6 +123,7 @@ function render() {
   for (const t of TABS) $('tab-' + t).hidden = t !== tab;
   document.querySelectorAll('#tabbar button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
   positionGlide();
+  $('today').textContent = tab === 'overall' ? (view === 'daily' ? fmt(new Date(selected + 'T00:00'), { weekday: 'short', month: 'short', day: 'numeric' }) : rangeText(dates)) : 'Today';
   $('weeknav').hidden = tab === 'control' || tab === 'diet' || tab === 'gym' || (tab === 'dashboard' && pulse.on);
   $('title').className = tab === 'dashboard' ? 'date' : '';
   $('title').textContent =
@@ -469,96 +470,180 @@ $('dietClear').onclick = async () => {
 /* ---------- Overall ---------- */
 
 function bars(items, compact, id = 'chart') {
-  const chart = $(id);
+  const chart = typeof id === 'string' ? $(id) : id;
   chart.className = 'chart' + (compact ? ' compact' : '');
   chart.innerHTML = '';
   items.forEach((it) => {
-    const col = el('div', 'col' + (it.sel ? ' sel' : ''));
+    const col = el(it.onclick ? 'button' : 'div', 'col' + (it.sel ? ' sel' : '') + (it.future ? ' future' : ''));
     col.innerHTML = `<div class="t"><i style="height:${it.pct}%"></i></div><small>${it.label}</small><em>${it.note ?? it.pct + '%'}</em>`;
+    if (it.onclick) col.onclick = it.onclick;
     chart.append(col);
   });
+}
+
+const rangeText = (dates) => `${short(dates[0])} – ${short(dates[6])}`;
+
+function ovCard(cls = '') {
+  return el('section', 'card ' + cls);
+}
+
+function ovHead(card, title, hint, note) {
+  const head = el('div', 'panel-head');
+  head.innerHTML = '<h2></h2>';
+  head.querySelector('h2').innerHTML = `${title}${note ? ` <span class="note-h"></span>` : ''}`;
+  if (note) head.querySelector('.note-h').textContent = `(${note})`;
+  if (hint) head.append(Object.assign(el('p', 'sub'), { textContent: hint }));
+  card.append(head);
 }
 
 function renderOverall(dates, todayIso) {
   $('seg-weekly').classList.toggle('on', view === 'weekly');
   $('seg-daily').classList.toggle('on', view === 'daily');
-  const detail = $('detail');
-  detail.innerHTML = '';
-  const dateStrs = dates.map(iso);
+  const body = $('ovBody');
+  body.innerHTML = '';
+  const ds = dates.map(iso);
 
-  if (view === 'weekly') {
-    const pct = weekPct(weekStart);
-    const total = habits.reduce((n, h) => n + countIn(h, dateStrs), 0);
-    $('ovLabel').textContent = `Week of ${short(dates[0])}`;
-    $('ovSub').textContent = `${total} of ${habits.length * 7} check-ins`;
-    $('ovPct').textContent = pct;
-    setRing($('ovRing'), pct);
-
-    $('chartTitle').textContent = `Last ${HISTORY_WEEKS} weeks`;
-    $('chartHint').textContent = 'Each bar is one week. Taller bar means more habits done.';
-    bars(
-      Array.from({ length: HISTORY_WEEKS }, (_, k) => {
-        const start = addDays(weekStart, -7 * (HISTORY_WEEKS - 1 - k));
-        return { pct: weekPct(start), label: k === HISTORY_WEEKS - 1 ? 'This\nweek' : fmt(start, { month: 'short' }) + '\n' + start.getDate(), sel: k === HISTORY_WEEKS - 1 };
-      }),
-      false
-    );
-
-    $('detailTitle').textContent = 'By habit this week';
-    habits.forEach((h, i) => {
-      const p = Math.round((countIn(h, dateStrs) / 7) * 100);
-      const row = el('div', 'wrow');
-      row.style.setProperty('--c', color(i)[0]);
-      row.innerHTML = `<span class="n"></span><span class="b"><i style="width:${p}%"></i></span><span class="p">${p}%</span>`;
-      row.querySelector('.n').textContent = h.name;
-      detail.append(row);
-    });
+  if (!habits.length) {
+    body.append(Object.assign(el('p', 'empty card'), { textContent: 'No habits yet. Add one in the Control tab.' }));
+  } else if (view === 'weekly') {
+    overallWeekly(body, dates, ds, todayIso);
   } else {
-    // Daily average over the days of this week that have already happened.
-    const elapsed = dateStrs.filter((d) => d <= todayIso);
-    const avg = elapsed.length ? Math.round(elapsed.reduce((n, d) => n + dayPct(d), 0) / elapsed.length) : 0;
-    $('ovLabel').textContent = 'Daily average';
-    $('ovSub').textContent = elapsed.length ? `over ${elapsed.length} day${elapsed.length === 1 ? '' : 's'} this week` : 'week not started';
-    $('ovPct').textContent = avg;
-    setRing($('ovRing'), avg);
-
-    // 14 days ending today (or the last day of the viewed week if it is in the past).
-    const end = dateStrs[6] < todayIso ? dates[6] : new Date(todayIso + 'T00:00');
-    $('chartTitle').textContent = 'Last 14 days';
-    $('chartHint').textContent = 'Each bar is one day. Dark bar is today.';
-    bars(
-      Array.from({ length: 14 }, (_, k) => {
-        const d = addDays(end, -(13 - k));
-        const date = iso(d);
-        return { pct: dayPct(date), label: d.getDate(), sel: date === todayIso };
-      }),
-      true
-    );
-
-    $('detailTitle').textContent = 'This week, day by day';
-    const head = el('div', 'mrow head');
-    head.append(el('span'));
-    DAYS.forEach((d) => head.append(Object.assign(el('span', 'h'), { textContent: d[0] })));
-    head.append(el('span'));
-    detail.append(head);
-    habits.forEach((h, i) => {
-      const row = el('div', 'mrow');
-      row.style.setProperty('--c', color(i)[0]);
-      row.append(Object.assign(el('span', 'n'), { textContent: h.name }));
-      dateStrs.forEach((d) => row.append(el('span', 'dot' + (isDone(h, d) ? ' on' : ''))));
-      row.append(Object.assign(el('span', 'p'), { textContent: Math.round((countIn(h, dateStrs) / 7) * 100) + '%' }));
-      detail.append(row);
-    });
-    if (habits.length) {
-      const foot = el('div', 'mrow foot');
-      foot.append(Object.assign(el('span', 'n'), { textContent: 'Daily' }));
-      dateStrs.forEach((d) => foot.append(Object.assign(el('span', 'd'), { textContent: d > todayIso ? '–' : dayPct(d) + '%' })));
-      foot.append(el('span'));
-      detail.append(foot);
-    }
+    overallDaily(body, dates, ds, todayIso);
   }
-  if (!habits.length) detail.append(Object.assign(el('div', 'empty'), { textContent: 'No habits yet. Add one in the Control tab.' }));
   renderGymReport(dates, todayIso);
+}
+
+function overallWeekly(body, dates, ds, todayIso) {
+  const total = habits.reduce((n, h) => n + countIn(h, ds), 0);
+  const pct = weekPct(weekStart);
+  const thisWeek = iso(weekStart) === iso(mondayOf(new Date()));
+
+  const hero = ovCard('ov-hero');
+  hero.innerHTML = `<div class="ov-text"><h2>Weekly Consistency</h2><p class="sub">${total} of ${habits.length * 7} check-ins</p><p class="chip sm"></p></div>`;
+  hero.querySelector('.chip').textContent = `${thisWeek ? 'This week' : 'Week'} (${rangeText(dates)})`;
+  hero.append(ringNode(pct, 'lg', `<b>${pct}%</b>`));
+
+  const dc = ovCard('panel');
+  ovHead(dc, 'Daily Completion', '', thisWeek ? 'This Week' : 'Selected week');
+  const tiles = el('div', 'dtiles');
+  dates.forEach((d, i) => {
+    const date = ds[i];
+    const future = date > todayIso;
+    const p = future ? null : dayPct(date);
+    const t = el('button', 'dtile' + (future ? ' future' : p > 0 ? ' on' : '') + (date === todayIso ? ' today' : ''));
+    t.innerHTML = `<i></i><b>${DAYS[i]}</b><small>${fmt(d, { month: 'short' })} ${d.getDate()}</small><em>${future ? '–' : p + '%'}</em>`;
+    t.onclick = () => {
+      selected = date;
+      view = 'daily';
+      render();
+      animateTab(20);
+    };
+    tiles.append(t);
+  });
+  dc.append(tiles);
+
+  const tr = ovCard('panel');
+  ovHead(tr, `${HISTORY_WEEKS}-Week Trend`, 'Weekly completion rate');
+  const pts = Array.from({ length: HISTORY_WEEKS }, (_, k) => {
+    const start = addDays(weekStart, -7 * (HISTORY_WEEKS - 1 - k));
+    return { start, pct: weekPct(start) };
+  });
+  const W = 340, H = 150, L = 34, R = 14, T = 14, B = 34;
+  const x = (k) => L + (k * (W - L - R)) / (HISTORY_WEEKS - 1);
+  const y = (p) => T + (1 - p / 100) * (H - T - B);
+  const line = pts.map((p, k) => `${k ? 'L' : 'M'}${x(k).toFixed(1)} ${y(p.pct).toFixed(1)}`).join('');
+  const lastX = x(HISTORY_WEEKS - 1), lastY = y(pts[HISTORY_WEEKS - 1].pct);
+  const tipX = Math.min(lastX, W - 28);
+  tr.insertAdjacentHTML('beforeend', `<svg class="trend" viewBox="0 0 ${W} ${H}" role="img" aria-label="Weekly completion for the last ${HISTORY_WEEKS} weeks">
+    ${[0, 25, 50, 75, 100].map((g) => `<line x1="${L}" x2="${W - R}" y1="${y(g)}" y2="${y(g)}" class="gl"/><text x="${L - 6}" y="${y(g) + 3}" class="yl">${g}%</text>`).join('')}
+    <path d="${line}L${lastX} ${y(0)}L${L} ${y(0)}Z" class="area"/>
+    <path d="${line}" class="ln"/>
+    ${pts.map((p, k) => `<circle cx="${x(k)}" cy="${y(p.pct)}" r="${k === HISTORY_WEEKS - 1 ? 5 : 3.5}" class="pt${k === HISTORY_WEEKS - 1 ? ' last' : ''}"/>`).join('')}
+    ${pts.map((p, k) => `<text x="${x(k)}" y="${H - 14}" class="xl${k === HISTORY_WEEKS - 1 ? ' on' : ''}">${k === HISTORY_WEEKS - 1 ? 'This' : fmt(p.start, { month: 'short' }) + ' ' + p.start.getDate()}</text>`).join('')}
+    <text x="${lastX}" y="${H - 3}" class="xl on">week</text>
+    <rect x="${tipX - 22}" y="${Math.max(0, lastY - 32)}" width="44" height="20" rx="8" class="tip"/>
+    <text x="${tipX}" y="${Math.max(0, lastY - 32) + 14}" class="tipt">${pts[HISTORY_WEEKS - 1].pct}%</text>
+  </svg>`);
+
+  const hd = ovCard('panel');
+  ovHead(hd, 'Habits by Day', '', thisWeek ? 'This Week' : 'Selected week');
+  const grid = el('div', 'hgrid');
+  const head = el('div', 'hrow head');
+  head.append(Object.assign(el('span', 'n'), { textContent: 'Habit' }));
+  dates.forEach((d, i) => head.append(Object.assign(el('span', 'h'), { innerHTML: `${DAYS[i]}<br>${d.getDate()}` })));
+  grid.append(head);
+  habits.forEach((h, i) => {
+    const row = el('div', 'hrow');
+    row.style.setProperty('--c', color(i)[0]);
+    row.innerHTML = '<span class="n"><span class="hicon xs"></span><span class="nm"></span></span>';
+    row.querySelector('.nm').textContent = h.name;
+    row.querySelector('.hicon').textContent = (h.name.trim()[0] || '?').toUpperCase();
+    ds.forEach((date) => row.append(el('span', 'dot' + (date > todayIso ? ' future' : isDone(h, date) ? ' on' : ''))));
+    grid.append(row);
+  });
+  hd.append(grid);
+
+  body.append(hero, dc, tr, hd);
+}
+
+function overallDaily(body, dates, ds, todayIso) {
+  const sel = new Date(selected + 'T00:00');
+  const n = habits.filter((h) => isDone(h, selected)).length;
+  const pct = dayPct(selected);
+
+  const hero = ovCard('ov-hero');
+  hero.innerHTML = '<div class="ov-text"><h2>Daily Progress</h2><p class="sub"></p><p class="chip sm"></p></div>';
+  hero.querySelector('.sub').textContent = selected > todayIso ? 'Not started yet' : `Completed ${n} of ${habits.length} habits`;
+  hero.querySelector('.chip').textContent = fmt(sel, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+  hero.append(ringNode(pct, 'lg', `<b>${selected > todayIso ? '–' : pct + '%'}</b>`));
+
+  const end = dates[6];
+  const last = ovCard('panel');
+  ovHead(last, 'Last 14 Days', 'Daily completion rate (each bar = one day)');
+  const chart = el('div');
+  bars(
+    Array.from({ length: 14 }, (_, k) => {
+      const d = addDays(end, -(13 - k));
+      const date = iso(d);
+      const future = date > todayIso;
+      return {
+        pct: future ? 0 : dayPct(date),
+        label: `${fmt(d, { month: 'short' })}\n${d.getDate()}`,
+        note: future ? '–' : dayPct(date) + '%',
+        sel: date === selected,
+        future,
+        onclick: () => {
+          selected = date;
+          if (iso(mondayOf(d)) !== iso(weekStart)) {
+            weekStart = mondayOf(d);
+            load();
+          } else render();
+        },
+      };
+    }),
+    true,
+    chart
+  );
+  last.append(chart);
+
+  const out = ovCard('panel');
+  ovHead(out, 'Habit Outcomes', '', fmt(sel, { weekday: 'short', month: 'short', day: 'numeric' }));
+  const list = el('div', 'outs');
+  habits.forEach((h, i) => {
+    const on = isDone(h, selected);
+    const st = on ? ['ok', 'Completed'] : selected > todayIso ? ['up', 'Upcoming'] : selected === todayIso ? ['now', 'Not yet'] : ['miss', 'Missed'];
+    const r = el('div', 'out');
+    r.style.setProperty('--c', color(i)[0]);
+    r.style.setProperty('--cp', color(i)[1]);
+    r.innerHTML = `<span class="hicon xs"></span><span class="nm"></span><span class="pill ${st[0]}">${st[1]}</span>`;
+    r.querySelector('.nm').textContent = h.name;
+    r.querySelector('.hicon').textContent = (h.name.trim()[0] || '?').toUpperCase();
+    list.append(r);
+  });
+  out.append(list);
+  out.insertAdjacentHTML('beforeend', '<div class="legend"><span><i class="ok"></i>Completed</span><span><i class="miss"></i>Missed</span><span><i class="up"></i>Future</span></div>');
+
+  body.append(hero, last, out);
 }
 
 /* ---------- Gym ---------- */
@@ -1364,8 +1449,18 @@ const shift = (days) => {
   weekStart = addDays(weekStart, days);
   load();
 };
-$('prev').onclick = () => shift(-7);
-$('next').onclick = () => shift(7);
+// On Progress > Daily the arrows move one day; everywhere else they move one week.
+function step(n) {
+  if (tab !== 'overall' || view !== 'daily') return shift(n * 7);
+  selected = iso(addDays(new Date(selected + 'T00:00'), n));
+  const wk0 = mondayOf(new Date(selected + 'T00:00'));
+  if (iso(wk0) !== iso(weekStart)) {
+    weekStart = wk0;
+    load();
+  } else render();
+}
+$('prev').onclick = () => step(-1);
+$('next').onclick = () => step(1);
 $('today').onclick = () => {
   weekStart = mondayOf(new Date());
   selected = iso(new Date());
