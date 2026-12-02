@@ -12,10 +12,17 @@ app/       Web UI + Android app (Capacitor) -> talks to the backend over HTTP
 ## Features
 
 - **Dashboard**: pick a day from the week strip, see that day's completion percent, and tick habits off. Each habit shows seven dots for the week and a `n/7` count.
-- **Control**: add and remove habits. This is the only place habits are changed.
+- **Control**: add and remove habits. This is the only place habits are changed. Also holds the reminder settings (see below) and the server address.
+- **Diet**: chat with Gemini about your diet. History is kept in the database and the last 30 messages are sent as context. Needs `GEMINI_API_KEY`.
+- **Gym**: plan a workout for each day, Monday to Saturday, then tick off sets as you do them.
+  - Each day has one or two muscle groups (chest, biceps, triceps, back, shoulders, legs, arms) with at least 3 exercises, each with sets x reps.
+  - The add flow only offers days that have no workout yet, can fill several days at once, and can plan the next day. The Add workout button sits below the day card.
+  - Each set is shown as a chip. Enter the reps you did; 0 clears the set.
 - **Overall**: a Weekly / Daily switch.
   - Weekly: this week's percent, the last 8 weeks as a bar chart, and a bar per habit.
   - Daily: the average of the days so far, the last 14 days as a bar chart, and a day-by-day grid per habit.
+  - Gym report: progress for the gym workouts.
+- **Reminders**: a push notification (Firebase Cloud Messaging) that lists the habits still pending. Pick how often it repeats from the dropdown on **Control**. It is sent between 08:00 and 22:00 local time and skipped once every habit is done.
 - **Only today can be changed.** Past days are visible but locked, and future days are locked. The server enforces this too.
 - Tab switches animate. Animations are turned off if the device has "reduce motion" enabled.
 
@@ -28,7 +35,8 @@ backend/
   db.js              MongoDB connection (cached for serverless) and first-run seed
   api/index.js       Vercel entry point
   vercel.json        Routes every request to api/index.js
-  models/            Habit and Log schemas
+  push.js            Firebase Admin messaging (push reminders)
+  models/            Habit, Log, GymPlan, GymLog, DietMessage and PushDevice schemas
   .env.example       Environment variables
 app/
   public/            Web UI: index.html, style.css, app.js, config.js
@@ -61,6 +69,10 @@ Open http://localhost:3000. The backend also serves `app/public` when running lo
 | --- | --- | --- |
 | `MONGO_URI` | `mongodb://127.0.0.1:27017/habit-tracker` | MongoDB connection string |
 | `PORT` | `3000` | Port for local runs |
+| `GEMINI_API_KEY` | none | Google AI Studio key for the Diet chat |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.6-flash` | Comma-separated models, tried in order when one is overloaded, missing or slow |
+| `FIREBASE_SERVICE_ACCOUNT` | none | Firebase service account JSON on one line, for push reminders |
+| `CRON_SECRET` | none | Long random string; the external cron calls `/api/push/cron?key=<this>` |
 
 ## API
 
@@ -72,10 +84,26 @@ Open http://localhost:3000. The backend also serves `app/public` when running lo
 | `DELETE` | `/api/habits/:id` | Delete a habit and its history |
 | `GET` | `/api/logs?from=YYYY-MM-DD&to=YYYY-MM-DD` | Completed check-ins in a date range |
 | `PUT` | `/api/logs` | Check in or out: `{ "habit": "<id>", "date": "YYYY-MM-DD", "done": true }` |
+| `GET` | `/api/gym/plan` | Gym plan for all weekdays |
+| `PUT` | `/api/gym/plan/:day` | Set a weekday's workout (`0` = Monday ... `6` = Sunday): `{ "muscles": [{ "muscle": "chest", "exercises": [{ "name": "Bench press", "sets": 3, "reps": 10 }] }] }` |
+| `DELETE` | `/api/gym/plan/:day` | Remove a weekday's workout |
+| `GET` | `/api/gym/logs?from=YYYY-MM-DD&to=YYYY-MM-DD` | Gym sets done in a date range |
+| `PUT` | `/api/gym/logs` | Record reps for one set: `{ "date", "muscle", "exercise", "set", "reps" }`. `reps` 0 clears it |
+| `GET` | `/api/diet` | Diet chat history |
+| `POST` | `/api/diet` | Send a message, get the Gemini reply |
+| `DELETE` | `/api/diet` | Clear the chat history |
+| `PUT` | `/api/push` | Register a phone: FCM token, reminder interval and on/off |
+| `GET` | `/api/push/cron?key=CRON_SECRET` | Send due reminders. Call it every minute from an external cron such as cron-job.org |
 
 `PUT /api/logs` returns `403` for any day other than today. It allows one day either side of the server's date, because Vercel runs in UTC and a phone can be in any timezone.
 
 There is no login. Anyone who knows the URL can read and change the data, so keep the link to yourself.
+
+## Push reminders
+
+1. Create a Firebase project, add the Android app, and put its `google-services.json` in `app/android/app/` (it is not tracked by git).
+2. Generate a service account key and set it as `FIREBASE_SERVICE_ACCOUNT` (single-line JSON).
+3. Set `CRON_SECRET` and have an external cron call `GET /api/push/cron?key=<CRON_SECRET>` every minute. Vercel cron on the free plan is too coarse for this.
 
 ## Deploy the backend to Vercel (live link)
 
