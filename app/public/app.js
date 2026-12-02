@@ -513,6 +513,28 @@ function renderOverall(dates, todayIso) {
   renderGymReport(dates, todayIso);
 }
 
+// Line chart of the last HISTORY_WEEKS weekly percents. pts: [{ start: Date, pct }], newest last.
+function trendSvg(pts) {
+  const N = pts.length;
+  const W = 340, H = 150, L = 34, R = 14, T = 14, B = 34;
+  const x = (k) => L + (k * (W - L - R)) / (N - 1);
+  const y = (p) => T + (1 - p / 100) * (H - T - B);
+  const line = pts.map((p, k) => `${k ? 'L' : 'M'}${x(k).toFixed(1)} ${y(p.pct).toFixed(1)}`).join('');
+  const lastX = x(N - 1), lastY = y(pts[N - 1].pct);
+  const tipX = Math.min(lastX, W - 28);
+  const tipY = Math.max(0, lastY - 32);
+  return `<svg class="trend" viewBox="0 0 ${W} ${H}" role="img" aria-label="Weekly completion for the last ${N} weeks">
+    ${[0, 25, 50, 75, 100].map((g) => `<line x1="${L}" x2="${W - R}" y1="${y(g)}" y2="${y(g)}" class="gl"/><text x="${L - 6}" y="${y(g) + 3}" class="yl">${g}%</text>`).join('')}
+    <path d="${line}L${lastX} ${y(0)}L${L} ${y(0)}Z" class="area"/>
+    <path d="${line}" class="ln"/>
+    ${pts.map((p, k) => `<circle cx="${x(k)}" cy="${y(p.pct)}" r="${k === N - 1 ? 5 : 3.5}" class="pt${k === N - 1 ? ' last' : ''}"/>`).join('')}
+    ${pts.map((p, k) => `<text x="${x(k)}" y="${H - 14}" class="xl${k === N - 1 ? ' on' : ''}">${k === N - 1 ? 'This' : fmt(p.start, { month: 'short' }) + ' ' + p.start.getDate()}</text>`).join('')}
+    <text x="${lastX}" y="${H - 3}" class="xl on">week</text>
+    <rect x="${tipX - 22}" y="${tipY}" width="44" height="20" rx="8" class="tip"/>
+    <text x="${tipX}" y="${tipY + 14}" class="tipt">${pts[N - 1].pct}%</text>
+  </svg>`;
+}
+
 function overallWeekly(body, dates, ds, todayIso) {
   const total = habits.reduce((n, h) => n + countIn(h, ds), 0);
   const pct = weekPct(weekStart);
@@ -550,22 +572,7 @@ function overallWeekly(body, dates, ds, todayIso) {
     const start = addDays(weekStart, -7 * (HISTORY_WEEKS - 1 - k));
     return { start, pct: weekPct(start) };
   });
-  const W = 340, H = 150, L = 34, R = 14, T = 14, B = 34;
-  const x = (k) => L + (k * (W - L - R)) / (HISTORY_WEEKS - 1);
-  const y = (p) => T + (1 - p / 100) * (H - T - B);
-  const line = pts.map((p, k) => `${k ? 'L' : 'M'}${x(k).toFixed(1)} ${y(p.pct).toFixed(1)}`).join('');
-  const lastX = x(HISTORY_WEEKS - 1), lastY = y(pts[HISTORY_WEEKS - 1].pct);
-  const tipX = Math.min(lastX, W - 28);
-  tr.insertAdjacentHTML('beforeend', `<svg class="trend" viewBox="0 0 ${W} ${H}" role="img" aria-label="Weekly completion for the last ${HISTORY_WEEKS} weeks">
-    ${[0, 25, 50, 75, 100].map((g) => `<line x1="${L}" x2="${W - R}" y1="${y(g)}" y2="${y(g)}" class="gl"/><text x="${L - 6}" y="${y(g) + 3}" class="yl">${g}%</text>`).join('')}
-    <path d="${line}L${lastX} ${y(0)}L${L} ${y(0)}Z" class="area"/>
-    <path d="${line}" class="ln"/>
-    ${pts.map((p, k) => `<circle cx="${x(k)}" cy="${y(p.pct)}" r="${k === HISTORY_WEEKS - 1 ? 5 : 3.5}" class="pt${k === HISTORY_WEEKS - 1 ? ' last' : ''}"/>`).join('')}
-    ${pts.map((p, k) => `<text x="${x(k)}" y="${H - 14}" class="xl${k === HISTORY_WEEKS - 1 ? ' on' : ''}">${k === HISTORY_WEEKS - 1 ? 'This' : fmt(p.start, { month: 'short' }) + ' ' + p.start.getDate()}</text>`).join('')}
-    <text x="${lastX}" y="${H - 3}" class="xl on">week</text>
-    <rect x="${tipX - 22}" y="${Math.max(0, lastY - 32)}" width="44" height="20" rx="8" class="tip"/>
-    <text x="${tipX}" y="${Math.max(0, lastY - 32) + 14}" class="tipt">${pts[HISTORY_WEEKS - 1].pct}%</text>
-  </svg>`);
+  tr.insertAdjacentHTML('beforeend', trendSvg(pts));
 
   const hd = ovCard('panel');
   ovHead(hd, 'Habits by Day', '', thisWeek ? 'This Week' : 'Selected week');
@@ -716,83 +723,111 @@ async function loadGym(from, to) {
   }
 }
 
-/* ---------- Gym report (Overall tab) ---------- */
+/* ---------- Gym report (Progress tab) ---------- */
 
 function renderGymReport(dates, todayIso) {
   const box = $('gymReport');
-  const hasPlan = Object.keys(gymPlan).length > 0;
-  const detail = $('gymDetail');
-  detail.innerHTML = '';
-  $('gymReportEmpty').hidden = hasPlan;
-  $('gymChart').hidden = $('gymDetail').hidden = !hasPlan;
-  if (!hasPlan) {
-    $('gymHint').textContent = '';
+  box.innerHTML = '';
+  const title = el('h2', 'sec-title');
+  title.textContent = 'Gym';
+  box.append(title);
+  if (!Object.keys(gymPlan).length) {
+    box.append(Object.assign(el('p', 'empty card'), { textContent: 'No workouts planned yet. Add one in the Gym tab.' }));
     return;
   }
-  const dateStrs = dates.map(iso);
-  const muscles = MUSCLES.filter((m) => Object.values(gymPlan).some((list) => list.some((x) => x.muscle === m)));
+  const ds = dates.map(iso);
+  const states = ds.map(dayState);
+  const stats = ds.map(gymStats);
   const mColor = (m) => color(MUSCLES.indexOf(m))[0];
+  const muscles = MUSCLES.filter((m) => Object.values(gymPlan).some((list) => list.some((x) => x.muscle === m)));
+  const thisWeek = iso(weekStart) === iso(mondayOf(new Date()));
 
   if (view === 'weekly') {
-    $('gymHint').textContent = `Each bar is one week of workouts. This week: ${gymWeekPct(weekStart)}% of planned reps.`;
-    bars(
-      Array.from({ length: HISTORY_WEEKS }, (_, k) => {
-        const start = addDays(weekStart, -7 * (HISTORY_WEEKS - 1 - k));
-        return { pct: gymWeekPct(start), label: k === HISTORY_WEEKS - 1 ? 'This\nweek' : fmt(start, { month: 'short' }) + '\n' + start.getDate(), sel: k === HISTORY_WEEKS - 1 };
-      }),
-      false,
-      'gymChart'
-    );
-    $('gymDetailTitle').textContent = 'By muscle this week';
-    const stats = dateStrs.map(gymStats);
-    muscles.forEach((m) => {
-      const planned = stats.reduce((n, x) => n + (x.muscles[m]?.planned || 0), 0);
-      const got = stats.reduce((n, x) => n + (x.muscles[m]?.got || 0), 0);
-      const p = planned ? Math.round((got / planned) * 100) : 0;
-      const row = el('div', 'wrow');
-      row.style.setProperty('--c', mColor(m));
-      row.innerHTML = `<span class="n" style="text-transform:capitalize"></span><span class="b"><i style="width:${p}%"></i></span><span class="p">${p}%</span>`;
-      row.querySelector('.n').textContent = m;
-      detail.append(row);
+    const planned = states.filter((s) => s.status !== 'rest').length;
+    const done = states.filter((s) => s.status === 'done').length;
+    const sets = states.reduce((n, s) => n + s.sets, 0);
+    const reps = states.reduce((n, s) => n + s.reps, 0);
+    const pct = gymWeekPct(weekStart);
+
+    const hero = ovCard('ov-hero');
+    hero.innerHTML = '<div class="ov-text"><h2>Gym Consistency</h2><p class="sub"></p><p class="chip sm"></p></div>';
+    hero.querySelector('.sub').textContent = `${done} of ${planned} workouts done`;
+    hero.querySelector('.chip').textContent = `${sets} set${sets === 1 ? '' : 's'} · ${reps} reps`;
+    hero.append(ringNode(pct, 'lg', `<b>${pct}%</b>`));
+
+    const dc = ovCard('panel');
+    ovHead(dc, 'Workout Days', '', thisWeek ? 'This Week' : 'Selected week');
+    const tiles = el('div', 'dtiles');
+    dates.forEach((d, i) => {
+      const date = ds[i];
+      const st = states[i];
+      const future = date > todayIso;
+      const p = st.status === 'rest' || future ? 0 : stats[i].pct;
+      const t = el('div', 'dtile' + (st.status === 'rest' ? ' rest' : future ? ' future' : p > 0 ? ' on' : '') + (date === todayIso ? ' today' : ''));
+      t.style.setProperty('--p', p + '%');
+      t.innerHTML = `<span class="dn"><b>${DAYS[i]}</b><small>${d.getDate()}</small></span><em>${st.status === 'rest' ? 'Rest' : future ? '–' : p + '%'}</em>`;
+      tiles.append(t);
     });
+    dc.append(tiles);
+
+    const tr = ovCard('panel');
+    ovHead(tr, `${HISTORY_WEEKS}-Week Trend`, 'Share of planned reps done each week');
+    tr.insertAdjacentHTML('beforeend', trendSvg(Array.from({ length: HISTORY_WEEKS }, (_, k) => {
+      const start = addDays(weekStart, -7 * (HISTORY_WEEKS - 1 - k));
+      return { start, pct: gymWeekPct(start) };
+    })));
+
+    const by = ovCard('panel');
+    ovHead(by, 'By Muscle', '', thisWeek ? 'This Week' : 'Selected week');
+    muscles.forEach((m) => {
+      const planned_ = stats.reduce((n, x) => n + (x.muscles[m]?.planned || 0), 0);
+      const got = stats.reduce((n, x) => n + (x.muscles[m]?.got || 0), 0);
+      const p = planned_ ? Math.round((got / planned_) * 100) : 0;
+      const row = el('div', 'mus');
+      row.style.setProperty('--c', mColor(m));
+      row.innerHTML = `<span class="mh"><b></b><small>${got} / ${planned_} reps</small></span><span class="b"><i style="width:${p}%"></i></span><span class="p">${p}%</span>`;
+      row.querySelector('b').textContent = cap(m);
+      by.append(row);
+    });
+    box.append(hero, dc, tr, by);
   } else {
-    $('gymHint').textContent = 'Each bar is one day. Rest days show a dash. Dark bar is today.';
-    const end = dateStrs[6] < todayIso ? dates[6] : new Date(todayIso + 'T00:00');
+    const end = dates[6] < new Date(todayIso + 'T00:00') ? dates[6] : new Date(todayIso + 'T00:00');
+    const last = ovCard('panel');
+    ovHead(last, 'Last 14 Days', 'Share of planned reps done (each bar = one day, – = rest)');
+    const chart = el('div');
     bars(
       Array.from({ length: 14 }, (_, k) => {
         const d = addDays(end, -(13 - k));
         const date = iso(d);
         const st = gymStats(date);
-        return { pct: st.pct, label: d.getDate(), sel: date === todayIso, note: st.planned ? st.pct + '%' : '–' };
+        return { pct: st.pct, label: `${fmt(d, { month: 'short' })}\n${d.getDate()}`, sel: date === todayIso, note: st.planned ? st.pct + '%' : '–' };
       }),
       true,
-      'gymChart'
+      chart
     );
-    $('gymDetailTitle').textContent = 'This week, day by day';
-    const head = el('div', 'mrow head');
-    head.append(el('span'));
-    DAYS.forEach((d) => head.append(Object.assign(el('span', 'h'), { textContent: d[0] })));
-    head.append(el('span'));
-    detail.append(head);
-    const stats = dateStrs.map(gymStats);
+    last.append(chart);
+
+    const grid = ovCard('panel');
+    ovHead(grid, 'Muscles by Day', '', thisWeek ? 'This Week' : 'Selected week');
+    const g = el('div', 'hgrid');
+    const head = el('div', 'hrow head');
+    head.append(Object.assign(el('span', 'n'), { textContent: 'Muscle' }));
+    dates.forEach((d, i) => head.append(Object.assign(el('span', 'h'), { innerHTML: `${DAYS[i]}<br>${d.getDate()}` })));
+    g.append(head);
     muscles.forEach((m) => {
-      const row = el('div', 'mrow');
+      const row = el('div', 'hrow');
       row.style.setProperty('--c', mColor(m));
-      row.append(Object.assign(el('span', 'n'), { textContent: m, style: 'text-transform:capitalize' }));
-      stats.forEach((st) => {
+      row.innerHTML = '<span class="n"><span class="nm"></span></span>';
+      row.querySelector('.nm').textContent = cap(m);
+      stats.forEach((st, i) => {
         const x = st.muscles[m];
-        row.append(el('span', 'dot' + (!x ? ' off' : x.got >= x.planned ? ' on' : x.got ? ' part' : '')));
+        row.append(el('span', 'dot' + (!x ? ' future' : x.got >= x.planned ? ' on' : x.got ? ' part' : '')));
       });
-      const planned = stats.reduce((n, x) => n + (x.muscles[m]?.planned || 0), 0);
-      const got = stats.reduce((n, x) => n + (x.muscles[m]?.got || 0), 0);
-      row.append(Object.assign(el('span', 'p'), { textContent: (planned ? Math.round((got / planned) * 100) : 0) + '%' }));
-      detail.append(row);
+      g.append(row);
     });
-    const foot = el('div', 'mrow foot');
-    foot.append(Object.assign(el('span', 'n'), { textContent: 'Daily' }));
-    stats.forEach((st, i) => foot.append(Object.assign(el('span', 'd'), { textContent: !st.planned || dateStrs[i] > todayIso ? '–' : st.pct + '%' })));
-    foot.append(el('span'));
-    detail.append(foot);
+    grid.append(g);
+    grid.insertAdjacentHTML('beforeend', '<div class="legend"><span><i class="ok"></i>Done</span><span><i class="half"></i>Partly</span><span><i class="up"></i>Not planned</span></div>');
+    box.append(last, grid);
   }
 }
 

@@ -575,3 +575,21 @@ button { font: inherit; color: inherit; cursor: pointer; border: 0; background: 
 .legend .ok { background: var(--accent); }
 .legend .miss { background: #cfcde0; }
 .legend .up { box-shadow: inset 0 0 0 1.5px #b8b5cc; }
+
+/* Gym report */
+.sec-title { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; padding: 8px 4px 0; }
+#gymReport { margin-top: 4px; }
+.dtile.rest { background: transparent; box-shadow: inset 0 0 0 1.5px var(--track); }
+.dtile.rest .dn b, .dtile.rest .dn small, .dtile.rest em { color: #b3b1c4; }
+.mus { display: grid; grid-template-columns: minmax(0, 1fr) minmax(70px, 1.2fr) 40px; gap: 12px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
+.mus:first-of-type { border-top: 0; }
+.mh { display: grid; gap: 1px; min-width: 0; }
+.mh b { font-size: 15px; display: flex; align-items: center; gap: 8px; }
+.mh b::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--c); flex: none; }
+.mh small { font-size: 11px; color: var(--muted); padding-left: 17px; font-variant-numeric: tabular-nums; }
+.mus .b { height: 8px; border-radius: 99px; background: var(--track); overflow: hidden; }
+.mus .b i { display: block; height: 100%; background: var(--c); border-radius: inherit; transition: width 0.4s var(--ease); }
+.mus .p { text-align: right; font-size: 13px; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; }
+.hrow .dot.part { background: linear-gradient(90deg, var(--c) 50%, #dddce4 50%); }
+.hrow .dot.on { background: var(--c, var(--accent)); }
+.legend .half { background: linear-gradient(90deg, var(--accent) 50%, #cfcde0 50%); }
