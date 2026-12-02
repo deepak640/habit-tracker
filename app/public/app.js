@@ -49,11 +49,11 @@ const apiBase = () =>
 
 async function api(url, opts = {}) {
   const res = await fetch(apiBase() + url, {
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...(localStorage.getItem('appKey') ? { 'x-app-key': localStorage.getItem('appKey') } : {}) },
     ...opts,
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   });
-  if (!res.ok) throw new Error(`${res.status} ${url}`);
+  if (!res.ok) throw Object.assign(new Error(`${res.status} ${url}`), { status: res.status });
   return res.status === 204 ? null : res.json();
 }
 
@@ -124,6 +124,7 @@ function render() {
   document.querySelectorAll('#tabbar button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
   positionGlide();
   $('today').textContent = tab === 'overall' ? (view === 'daily' ? fmt(new Date(selected + 'T00:00'), { weekday: 'short', month: 'short', day: 'numeric' }) : rangeText(dates)) : 'Today';
+  document.querySelector('.top').hidden = tab === 'diet'; // the Diet screen has its own header
   $('weeknav').hidden = tab === 'control' || tab === 'diet' || tab === 'gym' || (tab === 'dashboard' && pulse.on);
   $('title').className = tab === 'dashboard' ? 'date' : '';
   $('title').textContent =
@@ -390,82 +391,536 @@ $('add').onsubmit = async (e) => {
   $('manage').lastElementChild?.classList.add('enter');
 };
 
-/* ---------- Diet ---------- */
+/* ---------- Diet coach ---------- */
 
-const DIET_INTRO = 'Hey, I\'m your diet planner! I\'m here to help you track your calories and protein. Tell me what you ate, e.g. "2 eggs and a slice of toast", or ask what to eat next.';
-let dietLoaded = false;
-let dietBusy = false;
+const diet = { msgs: [], profile: {}, loaded: false, busy: false, atBottom: true };
+const GREETING = "Hi! I'm your Diet Assistant. Tell me what you ate in English, Hindi or Hinglish, ask for meal ideas, or get nutrition advice. Calories and macros are always estimates.";
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const timeOf = (d) => new Date(d).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const COPY_ICON = '<svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>';
+const RETRY_ICON = '<svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.5-5.8M20 4v5h-5"/></svg>';
+const kcalOf = (n) => Math.round(n);
 
-function addBubble(role, text) {
+// Small safe markdown: paragraphs, bold, italic, code, bullet and numbered lists. Everything is escaped first.
+function md(src) {
+  const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const inline = (s) => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>');
+  const out = [];
+  let list = null;
+  const close = () => (list && out.push(`</${list}>`), (list = null));
+  for (const line of String(src).split('\n')) {
+    const ul = line.match(/^\s*[-*•]\s+(.*)/);
+    const ol = line.match(/^\s*\d+[.)]\s+(.*)/);
+    if (ul || ol) {
+      const t = ul ? 'ul' : 'ol';
+      if (list !== t) (close(), out.push(`<${t}>`), (list = t));
+      out.push(`<li>${inline((ul || ol)[1])}</li>`);
+    } else {
+      close();
+      const h = line.match(/^#{1,4}\s+(.*)/);
+      if (h) out.push(`<p><b>${inline(h[1])}</b></p>`);
+      else if (line.trim()) out.push(`<p>${inline(line)}</p>`);
+    }
+  }
+  close();
+  return out.join('');
+}
+
+const scaleItems = (items, s) =>
+  items.map((i) => ({ ...i, quantity: s === 1 ? i.quantity : `${i.quantity || '1 serving'} ×${s}`, kcal: Math.round(i.kcal * s * 10) / 10, protein: Math.round(i.protein * s * 10) / 10, carbs: Math.round(i.carbs * s * 10) / 10, fat: Math.round(i.fat * s * 10) / 10 }));
+const sumItems = (items) => items.reduce((t, i) => ({ kcal: t.kcal + i.kcal, protein: t.protein + i.protein, carbs: t.carbs + i.carbs, fat: t.fat + i.fat }), { kcal: 0, protein: 0, carbs: 0, fat: 0 });
+
+function copyText(text) {
+  if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text).catch(() => {});
+  const t = el('textarea');
+  t.value = text;
+  document.body.append(t);
+  t.select();
+  document.execCommand('copy');
+  t.remove();
+}
+
+function dietError(e) {
+  if (e.status === 401) return { text: 'This needs the access key. Enter it in the Control tab, under Access key.', key: true };
+  if (e.status === 429) return { text: 'Too many requests, or the AI quota is used up. Wait a minute and try again.' };
+  if (e.status === 503) return { text: 'The coach is not set up on the server yet (GEMINI_API_KEY is missing).' };
+  if (e.status === 502) return { text: "The coach couldn't answer right now. Try again in a moment." };
+  return { text: "Couldn't reach the server. Check your connection and try again." };
+}
+
+function chatNearBottom() {
+  const c = $('chat');
+  return c.scrollHeight - c.scrollTop - c.clientHeight < 80;
+}
+function scrollChat(force) {
+  const c = $('chat');
+  if (force || diet.atBottom) c.scrollTop = c.scrollHeight;
+  else $('dietJump').hidden = false;
+}
+$('chat').addEventListener('scroll', () => {
+  diet.atBottom = chatNearBottom();
+  if (diet.atBottom) $('dietJump').hidden = true;
+});
+$('dietJump').onclick = () => {
+  diet.atBottom = true;
+  scrollChat(true);
+  $('dietJump').hidden = true;
+};
+
+/* Nutrition card: estimate with portion control and an explicit Confirm & Log. */
+function cardEl(m) {
+  const wrap = el('div', 'ncard');
+  const draw = () => {
+    const s = m.scale || 1;
+    const items = scaleItems(m.card.items, s);
+    const t = sumItems(items);
+    wrap.innerHTML = `<div class="ncard-top"><b></b><span class="est">Estimate</span></div><div class="nitems"></div>
+      <div class="macros"><div><b>≈ ${kcalOf(t.kcal)}</b><small>kcal</small></div><div><b>≈ ${kcalOf(t.protein)} g</b><small>Protein</small></div><div><b>≈ ${kcalOf(t.carbs)} g</b><small>Carbs</small></div><div><b>≈ ${kcalOf(t.fat)} g</b><small>Fat</small></div></div>`;
+    wrap.querySelector('b').textContent = m.card.name;
+    const list = wrap.querySelector('.nitems');
+    items.forEach((i) => {
+      const r = el('div');
+      r.innerHTML = '<span></span><span></span>';
+      r.children[0].textContent = `${i.name}${i.quantity ? ' · ' + i.quantity : ''}`;
+      r.children[1].textContent = `${kcalOf(i.kcal)} kcal`;
+      list.append(r);
+    });
+    if (m.logged) {
+      const l = el('div', 'logged');
+      l.innerHTML = '<span>✓ Logged to your day</span><button type="button">Remove</button>';
+      l.querySelector('button').onclick = async () => {
+        try {
+          await api(`/api/meals/${m.logged._id}`, { method: 'DELETE' });
+          m.logged = null;
+          draw();
+        } catch (e) {
+          console.error(e);
+          showError("Couldn't remove the meal.");
+        }
+      };
+      wrap.append(l);
+    } else {
+      const p = el('div', 'portion');
+      p.innerHTML = `<span>Edit portion</span><span class="pm"><button type="button" aria-label="Smaller portion">−</button><b>×${s}</b><button type="button" aria-label="Bigger portion">+</button></span>`;
+      const [minus, plus] = p.querySelectorAll('button');
+      minus.disabled = s <= 0.25;
+      plus.disabled = s >= 3;
+      minus.onclick = () => ((m.scale = Math.round((s - 0.25) * 100) / 100), draw());
+      plus.onclick = () => ((m.scale = Math.round((s + 0.25) * 100) / 100), draw());
+      const log = el('button', 'btn primary');
+      log.type = 'button';
+      log.innerHTML = `${TICK}<span>Confirm &amp; Log Meal</span>`;
+      log.onclick = async () => {
+        log.disabled = true;
+        try {
+          m.logged = await api('/api/meals', { method: 'POST', body: { date: iso(new Date()), name: m.card.name, items, messageId: m._id, source: 'text' } });
+          draw();
+          await progressCard(iso(new Date()));
+        } catch (e) {
+          console.error(e);
+          log.disabled = false;
+          showError(e.status === 403 ? 'Only today can be logged.' : e.status === 401 ? 'Access key needed (Control tab).' : "Couldn't log the meal.");
+        }
+      };
+      wrap.append(p, log, Object.assign(el('p', 'note'), { textContent: 'Values are estimates. Nothing is saved until you confirm.' }));
+    }
+  };
+  draw();
+  return wrap;
+}
+
+/* Targets-vs-actual rows, shared by the chat progress card and the summary sheet. */
+function progressRows(totals) {
+  const p = diet.profile || {};
+  const rows = [
+    ['Calories', totals.kcal, p.kcalTarget, 'kcal'],
+    ['Protein', totals.protein, p.proteinTarget, 'g'],
+    ['Carbs', totals.carbs, null, 'g'],
+    ['Fat', totals.fat, null, 'g'],
+  ];
+  const box = el('div');
+  box.style.display = 'grid';
+  box.style.gap = '10px';
+  rows.forEach(([label, v, target, unit]) => {
+    const r = el('div', 'prog' + (target && v > target ? ' over' : ''));
+    const val = Math.round(v);
+    r.innerHTML = `<div class="pl"><span>${label}</span><span>${val}${target ? ` / ${target}` : ''} ${unit}${target ? ` · ${Math.max(0, Math.round(target - v))} left` : ''}</span></div>${target ? `<div class="pb"><i style="width:${Math.min(100, (v / target) * 100)}%"></i></div>` : ''}`;
+    box.append(r);
+  });
+  if (!p.kcalTarget && !p.proteinTarget) box.append(Object.assign(el('p', 'hint'), { textContent: 'No targets set yet. Use Update your goal to add them.' }));
+  return box;
+}
+
+// Progress card appended to the chat after a meal is logged (not saved in history).
+async function progressCard(date) {
+  try {
+    const { totals, meals } = await api(`/api/meals?date=${date}`);
+    const card = el('div', 'pcard');
+    card.innerHTML = `<h4>Today so far · ${meals.length} meal${meals.length === 1 ? '' : 's'}</h4>`;
+    card.append(progressRows(totals));
+    const row = el('div', 'm ai');
+    row.innerHTML = '<span class="av"></span><div class="col"></div>';
+    row.querySelector('.col').append(card);
+    const chat = $('chat');
+    chat.querySelector('.pcard-live')?.remove();
+    row.classList.add('pcard-live');
+    chat.append(row);
+    scrollChat(true);
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+/* Chat rendering */
+function msgEl(m, lastAi) {
+  const row = el('div', 'm ' + (m.role === 'user' ? 'me' : m.role === 'error' ? 'ai err' : 'ai'));
+  if (m.role !== 'user') row.append(el('span', 'av'));
+  const col = el('div', 'col');
+  const bubble = el('div', 'bubble');
+  if (m.role === 'user') bubble.textContent = m.text;
+  else bubble.innerHTML = md(m.text);
+  col.append(bubble);
+  if (m.role === 'error') {
+    if (m.retryText) {
+      const b = el('button', 'errbtn');
+      b.textContent = 'Try again';
+      b.onclick = () => retrySend(m);
+      bubble.append(b);
+    }
+    if (m.needKey) {
+      const b = el('button', 'errbtn');
+      b.textContent = 'Enter access key';
+      b.onclick = setAppKey;
+      bubble.append(b);
+    }
+  }
+  if (m.card) col.append(cardEl(m));
+  if (m.createdAt && m.role !== 'error') {
+    const meta = el('div', 'meta');
+    meta.innerHTML = `<span>${timeOf(m.createdAt)}</span>`;
+    if (m.role === 'model' && m._id && !m.local) {
+      const copy = el('button');
+      copy.type = 'button';
+      copy.innerHTML = COPY_ICON + 'Copy';
+      copy.onclick = () => (copyText(m.text), (copy.lastChild.textContent = 'Copied'), setTimeout(() => (copy.lastChild.textContent = 'Copy'), 1200));
+      meta.append(copy);
+      if (lastAi) {
+        const re = el('button');
+        re.type = 'button';
+        re.innerHTML = RETRY_ICON + 'Retry';
+        re.onclick = () => sendDiet('', { retry: true });
+        meta.append(re);
+      }
+    }
+    col.append(meta);
+  }
+  row.append(col);
+  return row;
+}
+
+function renderChat(scroll) {
   const chat = $('chat');
-  chat.querySelector('.empty')?.remove();
-  const b = el('div', 'msg ' + (role === 'user' ? 'me' : 'ai'));
-  b.textContent = text;
-  chat.append(b);
-  chat.scrollTop = chat.scrollHeight;
-  return b;
+  const keep = chat.scrollTop;
+  chat.innerHTML = '';
+  if (!diet.msgs.length) {
+    chat.append(msgEl({ role: 'model', text: GREETING }, false));
+  }
+  const lastAi = [...diet.msgs].reverse().find((m) => m.role === 'model' && !m.local);
+  diet.msgs.forEach((m) => chat.append(msgEl(m, m === lastAi && !diet.busy)));
+  if (diet.busy) {
+    const row = el('div', 'm ai');
+    row.innerHTML = '<span class="av"></span><div class="typing" role="status"><span>Analyzing</span><i></i><i></i><i></i></div>';
+    chat.append(row);
+  }
+  if (scroll) scrollChat(true);
+  else chat.scrollTop = keep;
+}
+
+// New coach reply types itself in; reduced motion shows it at once.
+function revealLast() {
+  const bubbles = $('chat').querySelectorAll('.m.ai .bubble');
+  const bubble = bubbles[bubbles.length - 1];
+  const m = diet.msgs[diet.msgs.length - 1];
+  if (!bubble || reduceMotion || !m || m.role !== 'model') return;
+  const text = m.text;
+  let i = 0;
+  bubble.innerHTML = '';
+  const tick = () => {
+    i = Math.min(text.length, i + Math.max(2, Math.ceil(text.length / 70)));
+    bubble.innerHTML = md(text.slice(0, i));
+    scrollChat(false);
+    if (i < text.length) setTimeout(tick, 18);
+  };
+  tick();
 }
 
 async function loadDiet() {
-  if (dietLoaded) return;
+  if (diet.loaded) return;
   try {
-    const msgs = await api('/api/diet');
-    dietLoaded = true;
-    const chat = $('chat');
-    chat.innerHTML = '';
-    if (!msgs.length) addBubble('model', DIET_INTRO);
-    msgs.forEach((m) => addBubble(m.role, m.text));
+    const [msgs, profile] = await Promise.all([api('/api/diet'), api('/api/profile')]);
+    diet.loaded = true;
+    diet.msgs = msgs;
+    diet.profile = profile;
+    renderChat(true);
   } catch (e) {
     console.error(e);
-    showError("Can't load the diet chat — server not reachable.");
+    const err = dietError(e);
+    diet.msgs = [{ role: 'error', text: err.text, needKey: err.key }];
+    renderChat(true);
   }
 }
 
-$('dietForm').onsubmit = async (e) => {
-  e.preventDefault();
-  const text = $('dietText').value.trim();
-  if (!text || dietBusy) return;
-  dietBusy = true;
-  $('dietSend').disabled = true;
-  $('dietText').value = '';
-  addBubble('user', text);
-  const typing = addBubble('model', '');
-  typing.classList.add('typing');
-  typing.innerHTML = '<i></i><i></i><i></i>';
-  try {
-    const { model } = await api('/api/diet', { method: 'POST', body: { text, date: iso(new Date()) } });
-    typing.classList.remove('typing');
-    typing.textContent = model.text;
-  } catch (err) {
-    console.error(err);
-    typing.remove();
-    $('dietText').value = text;
-    showError("Couldn't get a reply — check the server and GEMINI_API_KEY.");
+function setBusy(b) {
+  diet.busy = b;
+  $('dietSend').disabled = b;
+}
+
+async function sendDiet(text, { retry = false } = {}) {
+  if (diet.busy) return;
+  const now = new Date().toISOString();
+  diet.msgs = diet.msgs.filter((m) => m.role !== 'error');
+  if (retry) {
+    if (diet.msgs.at(-1)?.role === 'model') diet.msgs.pop();
+  } else {
+    diet.msgs.push({ role: 'user', text, createdAt: now, _id: 'tmp' });
   }
-  $('chat').scrollTop = $('chat').scrollHeight;
-  dietBusy = false;
-  $('dietSend').disabled = false;
+  setBusy(true);
+  diet.atBottom = true;
+  renderChat(true);
+  try {
+    const { user, model } = await api('/api/diet', { method: 'POST', body: { text, date: iso(new Date()), retry } });
+    const i = diet.msgs.findIndex((m) => m._id === 'tmp');
+    if (i >= 0) diet.msgs[i] = user;
+    diet.msgs.push(model);
+    setBusy(false);
+    renderChat(true);
+    revealLast();
+  } catch (e) {
+    console.error(e);
+    setBusy(false);
+    const err = dietError(e);
+    diet.msgs = diet.msgs.filter((m) => m._id !== 'tmp');
+    if (!retry) diet.msgs.push({ role: 'user', text, createdAt: now, _id: 'failed' });
+    diet.msgs.push({ role: 'error', text: err.text, retryText: err.key ? '' : text, retry, needKey: err.key });
+    renderChat(true);
+  }
+}
+
+function retrySend(errMsg) {
+  diet.msgs = diet.msgs.filter((m) => m.role !== 'error' && m._id !== 'failed');
+  if (errMsg.retry) sendDiet('', { retry: true });
+  else sendDiet(errMsg.retryText);
+}
+
+/* Composer */
+const dietText = $('dietText');
+const growInput = () => {
+  dietText.style.height = 'auto';
+  dietText.style.height = Math.min(120, dietText.scrollHeight) + 'px';
+};
+dietText.oninput = growInput;
+dietText.onkeydown = (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !isNative && !matchMedia('(pointer: coarse)').matches) {
+    e.preventDefault();
+    $('dietForm').requestSubmit();
+  }
+};
+// Keyboard open: hide the tab bar so the composer is not covered.
+dietText.addEventListener('focus', () => document.body.classList.add('kb'));
+dietText.addEventListener('blur', () => setTimeout(() => document.body.classList.remove('kb'), 150));
+$('dietForm').onsubmit = (e) => {
+  e.preventDefault();
+  const text = dietText.value.trim();
+  if (!text || diet.busy) return;
+  dietText.value = '';
+  growInput();
+  sendDiet(text);
 };
 
-$('dietClear').onclick = async () => {
-  if (dietBusy || !confirm('Clear the whole diet chat and start fresh?')) return;
-  dietBusy = true;
-  $('dietClear').disabled = true;
-  try {
-    await api('/api/diet', { method: 'DELETE' });
-    const chat = $('chat');
-    chat.classList.add('clearing');
-    await new Promise((r) => setTimeout(r, 260));
-    chat.classList.remove('clearing');
-    chat.innerHTML = '';
-    addBubble('model', DIET_INTRO);
-  } catch (err) {
-    console.error(err);
-    showError("Couldn't clear the chat — server not reachable.");
+/* Quick actions */
+const QUICK = [
+  { id: 'log', title: 'Log a meal', sub: 'Tell me what you ate today', icon: '<path d="M12 5v14M5 12h14"/>' },
+  { id: 'ideas', title: 'Meal ideas', sub: 'Suggestions for what is left today', icon: '<path d="M7 3v8M11 3v8M9 11v10M16 3c-2 2-2 6 0 8v10"/>' },
+  { id: 'summary', title: 'Daily summary', sub: "See your day's nutrition so far", icon: '<path d="M5 20V11M12 20V4M19 20v-6"/>' },
+  { id: 'goal', title: 'Update your goal', sub: 'Calories, protein, preferences', icon: '<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>' },
+];
+
+function runQuick(id) {
+  if (id === 'log') {
+    dietText.placeholder = 'e.g. 2 roti, paneer sabzi and dahi';
+    dietText.focus();
+    if (!diet.msgs.some((m) => m._id === 'logtip')) {
+      diet.msgs.push({ role: 'model', text: 'What did you eat? Type it in English, Hindi or Hinglish, with rough quantities if you know them.', createdAt: new Date().toISOString(), _id: 'logtip', local: true });
+      renderChat(true);
+    }
+  } else if (id === 'ideas') {
+    sendDiet('Give me 3 meal ideas that fit what is left of my calories and protein today.');
+  } else if (id === 'summary') summarySheet();
+  else if (id === 'goal') goalSheet();
+  else if (id === 'more') {
+    openSheet('Quick Actions', (sheet, close) => {
+      QUICK.forEach((q) => {
+        const b = el('button', 'qa-item');
+        b.type = 'button';
+        b.innerHTML = `<span class="qi"><svg viewBox="0 0 24 24">${q.icon}</svg></span><span><b>${q.title}</b><small>${q.sub}</small></span>`;
+        b.onclick = () => (close(), runQuick(q.id));
+        sheet.append(b);
+      });
+    });
   }
-  dietBusy = false;
-  $('dietClear').disabled = false;
+}
+$('qrow').onclick = (e) => {
+  const b = e.target.closest('button[data-q]');
+  if (b) runQuick(b.dataset.q);
 };
+
+/* Daily summary sheet: recorded data for a chosen day. */
+function summarySheet() {
+  let day = iso(new Date());
+  openSheet('Daily summary', (sheet) => {
+    const body = el('div');
+    body.style.display = 'grid';
+    body.style.gap = '14px';
+    sheet.append(body);
+    const paint = async () => {
+      body.innerHTML = '<div class="skel"></div><div class="skel" style="width:70%"></div><div class="skel" style="width:85%"></div>';
+      try {
+        const { meals, totals } = await api(`/api/meals?date=${day}`);
+        body.innerHTML = '';
+        const step = el('div', 'daystep');
+        step.innerHTML = '<button type="button" class="icon-btn" aria-label="Previous day"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><b></b><button type="button" class="icon-btn" aria-label="Next day"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>';
+        step.querySelector('b').textContent = day === iso(new Date()) ? 'Today' : fmt(new Date(day + 'T00:00'), { weekday: 'short', month: 'short', day: 'numeric' });
+        const [prev, next] = step.querySelectorAll('button');
+        prev.onclick = () => ((day = iso(addDays(new Date(day + 'T00:00'), -1))), paint());
+        next.disabled = day >= iso(new Date());
+        next.onclick = () => ((day = iso(addDays(new Date(day + 'T00:00'), 1))), paint());
+        body.append(step, progressRows(totals));
+        const list = el('div', 'pmeals');
+        if (!meals.length) list.append(Object.assign(el('p', 'hint'), { textContent: 'No meals logged this day.' }));
+        meals.forEach((m) => {
+          const r = el('div', 'pm');
+          r.innerHTML = '<span></span><small></small>';
+          r.children[0].textContent = m.name;
+          r.children[1].textContent = `${kcalOf(m.totals.kcal)} kcal · ${kcalOf(m.totals.protein)} g protein`;
+          if (day === iso(new Date())) {
+            const rm = el('button');
+            rm.type = 'button';
+            rm.textContent = 'Remove';
+            rm.onclick = async () => {
+              await api(`/api/meals/${m._id}`, { method: 'DELETE' }).catch(console.error);
+              diet.msgs.forEach((x) => x.logged?._id === m._id && (x.logged = null));
+              renderChat(false);
+              paint();
+            };
+            r.append(rm);
+          }
+          list.append(r);
+        });
+        body.append(list, Object.assign(el('p', 'hint'), { textContent: 'Totals are estimates from the meals you confirmed.' }));
+      } catch (e) {
+        console.error(e);
+        body.innerHTML = '';
+        body.append(Object.assign(el('p', 'hint'), { textContent: dietError(e).text }));
+      }
+    };
+    paint();
+  });
+}
+
+/* Goal sheet: only what the user enters is saved. Suggestions are never saved automatically. */
+function goalSheet() {
+  const p = diet.profile || {};
+  openSheet('Update your goal', (sheet, close) => {
+    const opt = (list, cur) => list.map(([v, t]) => `<option value="${v}"${v === (cur || '') ? ' selected' : ''}>${t}</option>`).join('');
+    const form = el('form');
+    form.style.display = 'grid';
+    form.style.gap = '12px';
+    form.innerHTML = `
+      <div class="fgrid">
+        <label class="f">Body weight (kg)<input name="weightKg" type="number" inputmode="decimal" min="25" max="300" step="0.1"></label>
+        <label class="f">Height (cm)<input name="heightCm" type="number" inputmode="numeric" min="100" max="250"></label>
+        <label class="f">Age<input name="age" type="number" inputmode="numeric" min="10" max="100"></label>
+        <label class="f">Sex<select name="sex">${opt([['', 'Not set'], ['male', 'Male'], ['female', 'Female']], p.sex)}</select></label>
+      </div>
+      <label class="f">Activity level<select name="activity">${opt([['', 'Not set'], ['sedentary', 'Mostly sitting'], ['light', 'Light (1-3 workouts a week)'], ['moderate', 'Moderate (3-5)'], ['active', 'Active (6-7)'], ['very_active', 'Very active (hard training + active job)']], p.activity)}</select></label>
+      <label class="f">Fitness objective<select name="objective">${opt([['', 'Not set'], ['lean_muscle', 'Build lean muscle'], ['recomposition', 'Body recomposition'], ['fat_loss', 'Sustainable fat loss'], ['maintain', 'Maintain']], p.objective)}</select></label>
+      <div class="fgrid">
+        <label class="f">Calorie target (kcal)<input name="kcalTarget" type="number" inputmode="numeric" min="800" max="6000"></label>
+        <label class="f">Protein target (g)<input name="proteinTarget" type="number" inputmode="numeric" min="20" max="400"></label>
+      </div>
+      <button type="button" class="btn ghost" id="suggest" style="box-shadow:none;background:var(--accent-soft);color:var(--accent)">Suggest targets from my stats</button>
+      <p class="hint" id="suggestNote">Optional. A suggestion only fills the boxes; nothing is saved until you tap Save.</p>
+      <label class="f">Dietary preferences<textarea name="preferences" rows="2" maxlength="300" placeholder="e.g. vegetarian, high protein, no onion"></textarea></label>
+      <label class="f">Allergies or restrictions<textarea name="restrictions" rows="2" maxlength="300" placeholder="e.g. peanut allergy, lactose intolerant"></textarea></label>
+      <button type="submit" class="btn primary">Save goal</button>`;
+    for (const [k, v] of Object.entries(p)) if (form.elements[k] && v !== undefined) form.elements[k].value = v;
+    form.querySelector('#suggest').onclick = () => {
+      const f = Object.fromEntries(new FormData(form));
+      const w = Number(f.weightKg), h = Number(f.heightCm), a = Number(f.age);
+      const missing = [!w && 'weight', !h && 'height', !a && 'age', !f.sex && 'sex', !f.activity && 'activity level', !f.objective && 'objective'].filter(Boolean);
+      const note = form.querySelector('#suggestNote');
+      if (missing.length) return (note.textContent = `Add your ${missing.join(', ')} first and I'll suggest targets.`);
+      const bmr = 10 * w + 6.25 * h - 5 * a + (f.sex === 'male' ? 5 : -161);
+      const tdee = bmr * { sedentary: 1.2, light: 1.375, moderate: 1.55, active: 1.725, very_active: 1.9 }[f.activity];
+      const adj = { lean_muscle: 1.1, recomposition: 1, fat_loss: 0.8, maintain: 1 }[f.objective];
+      form.elements.kcalTarget.value = Math.round((tdee * adj) / 50) * 50;
+      form.elements.proteinTarget.value = Math.round(w * (f.objective === 'maintain' ? 1.6 : 2));
+      note.textContent = 'Suggested from standard formulas. These are estimates, so adjust them, then tap Save.';
+    };
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const body = Object.fromEntries(new FormData(form));
+      try {
+        diet.profile = await api('/api/profile', { method: 'PUT', body });
+        close();
+        const missing = [!diet.profile.kcalTarget && 'calorie target', !diet.profile.proteinTarget && 'protein target'].filter(Boolean);
+        diet.msgs.push({ role: 'model', text: missing.length ? `Goal saved. You haven't set a ${missing.join(' or ')} yet. Add one any time under Update your goal.` : 'Goal saved. I will use your targets and preferences from now on.', createdAt: new Date().toISOString(), _id: 'goalok' + Date.now(), local: true });
+        renderChat(true);
+      } catch (err) {
+        console.error(err);
+        showError(err.status === 400 ? 'One of the values is out of range.' : "Couldn't save the goal.");
+      }
+    };
+    sheet.append(form);
+  });
+}
+
+/* Header menu and access key */
+$('dietMenu').onclick = () =>
+  openSheet('Diet Assistant', (sheet, close) => {
+    const items = [
+      ['New conversation', 'Clears the chat. Logged meals and goals stay', '<path d="M12 5v14M5 12h14"/>', async () => {
+        if (diet.busy) return;
+        try {
+          await api('/api/diet', { method: 'DELETE' });
+          diet.msgs = [];
+          renderChat(true);
+        } catch (e) {
+          console.error(e);
+          showError("Couldn't clear the chat.");
+        }
+      }],
+      ['Daily summary', "Today's recorded nutrition", '<path d="M5 20V11M12 20V4M19 20v-6"/>', summarySheet],
+      ['Update your goal', 'Targets, profile and preferences', '<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>', goalSheet],
+    ];
+    items.forEach(([t, s, icon, fn]) => {
+      const b = el('button', 'qa-item');
+      b.type = 'button';
+      b.innerHTML = `<span class="qi"><svg viewBox="0 0 24 24">${icon}</svg></span><span><b>${t}</b><small>${s}</small></span>`;
+      b.onclick = () => (close(), fn());
+      sheet.append(b);
+    });
+  });
+
+function setAppKey() {
+  const v = prompt('Access key (leave empty to clear)', localStorage.getItem('appKey') || '');
+  if (v === null) return;
+  v.trim() ? localStorage.setItem('appKey', v.trim()) : localStorage.removeItem('appKey');
+  diet.loaded = false;
+  diet.msgs = [];
+  if (tab === 'diet') loadDiet();
+}
+$('keyBtn').onclick = setAppKey;
 
 /* ---------- Overall ---------- */
 

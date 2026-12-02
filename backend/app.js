@@ -1,10 +1,14 @@
 const fs = require('fs');
+const crypto = require('crypto');
 const path = require('path');
 const express = require('express');
 const mongoose = require('mongoose');
 const Habit = require('./models/Habit');
 const Log = require('./models/Log');
 const DietMessage = require('./models/DietMessage');
+const Meal = require('./models/Meal');
+const DietProfile = require('./models/DietProfile');
+const { totalsOf, cleanMeal, cleanProfile, contextBlock, askGemini } = require('./diet');
 const PushDevice = require('./models/PushDevice');
 const GymPlan = require('./models/GymPlan');
 const GymLog = require('./models/GymLog');
@@ -15,13 +19,14 @@ const { connect } = require('./db');
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 const app = express();
+app.set('trust proxy', 1); // behind Vercel's proxy: use the real client address for rate limits
 
 app.use((req, res, next) => {
   // The Android app and any separately hosted web UI call this API cross-origin.
   res.set({
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET,POST,PUT,DELETE,OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Allow-Headers': 'Content-Type,x-app-key',
   });
   if (req.method === 'OPTIONS') return res.status(204).end();
   next();
@@ -198,77 +203,174 @@ app.put(
   })
 );
 
-// ---- Diet chat (Gemini) ----
+// ---- Diet coach (Gemini) ----
 
-// Tried in order; the next one is used when a model is overloaded (503), missing (404) or slow.
-const GEMINI_MODELS = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.6-flash').split(',');
+// Personal nutrition data needs the shared app key when APP_KEY is set (header x-app-key).
+// With APP_KEY unset the routes stay open, as before, so nothing breaks until the key is added on the host.
+function requireKey(req, res, next) {
+  const key = process.env.APP_KEY;
+  if (!key) return next();
+  const sent = String(req.get('x-app-key') || '');
+  const ok = sent.length === key.length && crypto.timingSafeEqual(Buffer.from(sent), Buffer.from(key));
+  return ok ? next() : res.status(401).json({ error: 'access key required' });
+}
+
+// Small best-effort limiter (per server instance): max hits per window per client address.
+function limit(max, windowMs) {
+  const hits = new Map();
+  return (req, res, next) => {
+    const now = Date.now();
+    const id = req.ip || 'x';
+    const list = (hits.get(id) || []).filter((t) => now - t < windowMs);
+    if (list.length >= max) return res.status(429).json({ error: 'too many requests, slow down' });
+    list.push(now);
+    hits.set(id, list);
+    if (hits.size > 500) for (const [k, v] of hits) if (!v.some((t) => now - t < windowMs)) hits.delete(k);
+    next();
+  };
+}
+
+app.use(['/api/diet', '/api/meals', '/api/profile'], requireKey);
+
 const DIET_CONTEXT = 30; // most recent messages sent to Gemini
-const DIET_PROMPT =
-  'You are a friendly nutrition coach inside a habit tracker app. The user tells you what they ate or asks about food. ' +
-  'Estimate calories and protein (grams) for each item, then give the running total for the day so far. ' +
-  'Keep replies short and phone-friendly, plain text with simple lists, no markdown tables. ' +
-  'If a portion is unclear, assume a typical serving and say so. Do not give medical advice.';
+const asDate = (v) => (DATE_RE.test(String(v || '')) ? String(v) : isoDay(new Date()));
+const profileJson = (p) => {
+  const o = p ? p.toObject() : {};
+  delete o._id; delete o.__v; delete o.key; delete o.createdAt; delete o.updatedAt;
+  return o;
+};
+const mealJson = (m) => ({ _id: m._id, date: m.date, name: m.name, source: m.source, items: m.items, totals: m.totals, createdAt: m.createdAt });
 
 app.get(
   '/api/diet',
   wrap(async (req, res) => {
     const msgs = await DietMessage.find().sort({ createdAt: -1 }).limit(100);
-    res.json(msgs.reverse().map((m) => ({ _id: m._id, role: m.role, text: m.text, createdAt: m.createdAt })));
+    const ids = msgs.filter((m) => m.card).map((m) => String(m._id));
+    const logged = ids.length ? await Meal.find({ messageId: { $in: ids } }) : [];
+    const byMsg = new Map(logged.map((m) => [m.messageId, m]));
+    res.json(
+      msgs.reverse().map((m) => ({
+        _id: m._id,
+        role: m.role,
+        text: m.text,
+        createdAt: m.createdAt,
+        ...(m.card ? { card: m.card, logged: byMsg.has(String(m._id)) ? mealJson(byMsg.get(String(m._id))) : null } : {}),
+      }))
+    );
   })
 );
 
+// Send a message. retry:true drops the last coach reply first and answers the last user message again.
 app.post(
   '/api/diet',
+  limit(20, 60 * 1000),
   wrap(async (req, res) => {
-    const text = String(req.body.text || '').trim().slice(0, 2000);
-    if (!text) return res.status(400).json({ error: 'text is required' });
     if (!process.env.GEMINI_API_KEY) return res.status(503).json({ error: 'GEMINI_API_KEY is not set' });
+    const date = asDate(req.body.date);
+    let user;
+    if (req.body.retry === true) {
+      const last = await DietMessage.findOne().sort({ createdAt: -1 });
+      if (last?.role === 'model') await DietMessage.findByIdAndDelete(last._id);
+      user = await DietMessage.findOne({ role: 'user' }).sort({ createdAt: -1 });
+      if (!user) return res.status(400).json({ error: 'nothing to retry' });
+    } else {
+      const text = String(req.body.text || '').trim().slice(0, 2000);
+      if (!text) return res.status(400).json({ error: 'text is required' });
+      user = await DietMessage.create({ role: 'user', text });
+    }
 
-    const user = await DietMessage.create({ role: 'user', text });
-    const recent = (await DietMessage.find().sort({ createdAt: -1 }).limit(DIET_CONTEXT)).reverse();
-    const today = String(req.body.date || '').match(DATE_RE) ? req.body.date : isoDay(new Date());
+    const [recent, profile, meals, plan] = await Promise.all([
+      DietMessage.find().sort({ createdAt: -1 }).limit(DIET_CONTEXT),
+      DietProfile.findOne({ key: 'me' }),
+      Meal.find({ date }),
+      GymPlan.findOne({ day: (new Date(date + 'T00:00').getDay() + 6) % 7 }),
+    ]);
+    const totals = totalsOf(meals.map((m) => m.totals));
+    const workout = plan?.muscles?.length ? plan.muscles.map((m) => m.muscle).join(' + ') : '';
+    const context = contextBlock({ profile, meals, totals, workout, date });
+    const contents = recent.reverse().map((m) => ({ role: m.role, parts: [{ text: m.text }] }));
 
-    const body = JSON.stringify({
-      systemInstruction: { parts: [{ text: `${DIET_PROMPT} Today's date is ${today}; restart the daily total each new day.` }] },
-      contents: recent.map((m) => ({ role: m.role, parts: [{ text: m.text }] })),
+    let out;
+    try {
+      out = await askGemini({ contents, context });
+    } catch (err) {
+      if (req.body.retry !== true) await DietMessage.findByIdAndDelete(user._id); // keep history free of unanswered messages
+      return res.status(err.status || 502).json({ error: err.message });
+    }
+    const model = await DietMessage.create({ role: 'model', text: out.reply, ...(out.meal ? { card: out.meal } : {}) });
+    res.status(201).json({
+      user: { _id: user._id, role: 'user', text: user.text, createdAt: user.createdAt },
+      model: { _id: model._id, role: 'model', text: model.text, createdAt: model.createdAt, ...(model.card ? { card: model.card, logged: null } : {}) },
     });
-    let r;
-    for (const model of GEMINI_MODELS) {
-      try {
-        r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
-          body,
-          signal: AbortSignal.timeout(9000),
-        });
-      } catch (err) {
-        console.error('Gemini', model, err.name);
-        r = null;
-        continue;
-      }
-      if (r.ok) break;
-      console.error('Gemini', model, r.status, await r.text());
-    }
-    if (!r?.ok) {
-      await DietMessage.findByIdAndDelete(user._id); // keep history free of unanswered messages
-      return res.status(502).json({ error: 'gemini request failed' });
-    }
-    const data = await r.json();
-    const reply = data.candidates?.[0]?.content?.parts?.map((p) => p.text).join('').trim();
-    if (!reply) {
-      await DietMessage.findByIdAndDelete(user._id);
-      return res.status(502).json({ error: 'empty reply from gemini' });
-    }
-    const model = await DietMessage.create({ role: 'model', text: reply });
-    res.status(201).json({ user, model });
   })
 );
 
+// Clears the conversation only; logged meals and goals are kept.
 app.delete(
   '/api/diet',
   wrap(async (req, res) => {
     await DietMessage.deleteMany({});
     res.status(204).end();
+  })
+);
+
+// ---- Meals: only saved when the user confirms a card ----
+
+app.get(
+  '/api/meals',
+  wrap(async (req, res) => {
+    const date = String(req.query.date || '');
+    if (!DATE_RE.test(date)) return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
+    const meals = await Meal.find({ date }).sort({ createdAt: 1 });
+    res.json({ date, meals: meals.map(mealJson), totals: totalsOf(meals.map((m) => m.totals)) });
+  })
+);
+
+app.post(
+  '/api/meals',
+  limit(60, 60 * 1000),
+  wrap(async (req, res) => {
+    const date = String(req.body.date || '');
+    const meal = cleanMeal(req.body);
+    if (!DATE_RE.test(date) || !meal) return res.status(400).json({ error: 'invalid meal' });
+    if (!isEditableDay(date)) return res.status(403).json({ error: 'only today can be changed' });
+    const messageId = req.body.messageId ? String(req.body.messageId).slice(0, 40) : undefined;
+    const source = ['text', 'voice', 'photo'].includes(req.body.source) ? req.body.source : 'text';
+    try {
+      const doc = await Meal.create({ date, name: meal.name, items: meal.items, totals: meal.totals, source, messageId });
+      res.status(201).json(mealJson(doc));
+    } catch (err) {
+      if (err.code !== 11000 || !messageId) throw err;
+      res.json(mealJson(await Meal.findOne({ messageId }))); // already logged: return it, do not duplicate
+    }
+  })
+);
+
+app.delete(
+  '/api/meals/:id',
+  wrap(async (req, res) => {
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ error: 'invalid id' });
+    await Meal.deleteOne({ _id: req.params.id });
+    res.status(204).end();
+  })
+);
+
+// ---- Goals and preferences ----
+
+app.get(
+  '/api/profile',
+  wrap(async (req, res) => res.json(profileJson(await DietProfile.findOne({ key: 'me' }))))
+);
+
+app.put(
+  '/api/profile',
+  wrap(async (req, res) => {
+    const { set, unset, error } = cleanProfile(req.body);
+    if (error) return res.status(400).json({ error });
+    const update = { $set: set };
+    if (Object.keys(unset).length) update.$unset = unset;
+    const p = await DietProfile.findOneAndUpdate({ key: 'me' }, update, { upsert: true, new: true, setDefaultsOnInsert: true });
+    res.json(profileJson(p));
   })
 );
 
