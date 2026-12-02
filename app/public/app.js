@@ -123,14 +123,13 @@ function render() {
   for (const t of TABS) $('tab-' + t).hidden = t !== tab;
   document.querySelectorAll('#tabbar button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
   positionGlide();
-  $('weeknav').hidden = tab === 'control' || tab === 'diet' || tab === 'gym';
+  $('weeknav').hidden = tab === 'control' || tab === 'diet' || tab === 'gym' || (tab === 'dashboard' && pulse.on);
+  $('title').className = tab === 'dashboard' ? 'date' : '';
   $('title').textContent =
-    tab === 'control' ? 'Control' : tab === 'diet' ? 'Diet' : tab === 'gym' ? 'Gym' : tab === 'overall' ? 'Overall' : selected === todayIso ? 'Today' : fmt(new Date(selected + 'T00:00'), { weekday: 'long' });
+    tab === 'control' ? 'Control' : tab === 'diet' ? 'Diet' : tab === 'gym' ? 'Gym' : tab === 'overall' ? 'Progress' : selected === todayIso ? 'Today, ' + fmt(new Date(), { weekday: 'short', month: 'short', day: 'numeric' }) : fmt(new Date(selected + 'T00:00'), { weekday: 'long', month: 'short', day: 'numeric' });
 
   if (tab === 'dashboard') {
-    renderStrip(dates, todayIso);
-    renderHero();
-    renderList(todayIso);
+    renderPulse(dates, todayIso);
   } else if (tab === 'control') {
     renderControl();
   } else if (tab === 'gym') {
@@ -142,57 +141,148 @@ function render() {
   }
 }
 
-/* ---------- Dashboard ---------- */
+/* ---------- Today: Daily Pulse ---------- */
 
-function renderStrip(dates, todayIso) {
-  const strip = $('strip');
-  strip.innerHTML = '';
+// Flow state lives only in memory; the only data written is the done-or-not-done check-in.
+const pulse = { on: false, i: 0, dir: 0 };
+const NICE = 'Nicely done. Every check-in counts.';
+const GENTLE = 'No pressure. Tomorrow is another chance.';
+
+function setRing(node, pct) {
+  node.querySelector('.fg').style.strokeDashoffset = 100 - pct;
+  node.setAttribute('aria-label', `Consistency ${pct}%`);
+}
+
+const heatLevel = (pct) => (pct >= 100 ? 4 : pct >= 67 ? 3 : pct >= 34 ? 2 : pct > 0 ? 1 : 0);
+
+function renderPulse(dates, todayIso) {
+  if (!habits.length) pulse.on = false;
+  pulse.i = Math.min(pulse.i, Math.max(0, habits.length - 1));
+  $('pulseHome').hidden = pulse.on;
+  $('pulseFlow').hidden = !pulse.on;
+  if (pulse.on) renderFlow();
+  else renderPulseHome(dates, todayIso);
+}
+
+function renderPulseHome(dates, todayIso) {
+  const n = habits.filter((h) => isDone(h, selected)).length;
+  const pct = dayPct(selected);
+  const isToday = selected === todayIso;
+  const dayName = fmt(new Date(selected + 'T00:00'), { weekday: 'long' });
+
+  $('pulseSub').textContent = isToday
+    ? 'A quick check-in on your habits and how today went.'
+    : selected > todayIso
+      ? 'This day has not started yet.'
+      : `A look back at ${dayName}. Past days are read-only.`;
+  $('ringPct').textContent = pct;
+  $('ringLabel').textContent = isToday ? "Today's consistency" : `${dayName}'s consistency`;
+  setRing($('ring'), pct);
+  $('pulseChip').textContent = habits.length ? `${n} of ${habits.length} habits` : 'No habits yet';
+
+  // Weekly heatmap: one cell per day, shade shows how many habits were done.
+  const dateStrs = dates.map(iso);
+  const active = dateStrs.filter((d) => d <= todayIso && habits.some((h) => isDone(h, d))).length;
+  $('weekCount').textContent = `${active} of 7 days`;
+  const heat = $('heat');
+  heat.innerHTML = '';
   dates.forEach((d, i) => {
-    const date = iso(d);
-    const b = el('button', ['day', date === selected && 'sel', date === todayIso && 'today', date > todayIso && 'future'].filter(Boolean).join(' '));
-    b.innerHTML = `<small>${DAYS[i]}</small><b>${d.getDate()}</b><i>${date > todayIso ? '' : dayPct(date) + '%'}</i>`;
+    const date = dateStrs[i];
+    const future = date > todayIso;
+    const p = future ? 0 : dayPct(date);
+    const b = el('button', ['cell', date === selected && 'sel', date === todayIso && 'today', future && 'future'].filter(Boolean).join(' '));
+    b.dataset.l = future ? 0 : heatLevel(p);
+    b.setAttribute('aria-label', `${DAYS[i]} ${d.getDate()}, ${future ? 'not yet' : p + '%'}`);
+    b.setAttribute('aria-pressed', date === selected);
+    b.innerHTML = `<small>${DAYS[i]}</small><i></i><b>${d.getDate()}</b>`;
     b.onclick = () => {
       selected = date;
       render();
     };
-    strip.append(b);
+    heat.append(b);
   });
+
+  const cta = $('pulseStart');
+  $('pulseEmpty').hidden = habits.length > 0;
+  cta.hidden = !habits.length || selected > todayIso;
+  cta.innerHTML = '<svg viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg><span></span>';
+  cta.querySelector('span').textContent = !isToday ? `Review ${dayName}` : n === 0 ? "Start Today's Pulse" : n === habits.length ? "Review Today's Pulse" : "Continue Today's Pulse";
+  cta.onclick = () => {
+    const first = habits.findIndex((h) => !isDone(h, selected));
+    pulse.i = isToday && first > 0 ? first : 0;
+    pulse.on = true;
+    pulse.dir = 1;
+    render();
+  };
 }
 
-function renderHero() {
-  const n = habits.filter((h) => isDone(h, selected)).length;
-  const pct = dayPct(selected);
-  $('heroLabel').textContent = fmt(new Date(selected + 'T00:00'), { weekday: 'long', month: 'long', day: 'numeric' });
-  $('heroPct').textContent = pct;
-  const locked = selected < iso(new Date()) ? ' · locked' : '';
-  $('heroSub').textContent = habits.length ? `${n} of ${habits.length} habits done${locked}` : 'No habits yet';
-  $('heroBar').style.width = pct + '%';
-}
-
-function renderList(todayIso) {
-  const list = $('list');
-  list.innerHTML = '';
+function renderFlow() {
+  const todayIso = iso(new Date());
+  const locked = selected !== todayIso; // only today can be changed
+  const h = habits[pulse.i];
+  const on = isDone(h, selected);
   const dates = weekDates().map(iso);
+  const total = habits.length;
 
-  if (!habits.length) {
-    list.append(Object.assign(el('div', 'empty'), { textContent: 'No habits yet. Add one in the Control tab.' }));
-    return;
+  $('flowCount').textContent = `${pulse.i + 1} of ${total}`;
+  $('flowBar').style.width = ((pulse.i + 1) / total) * 100 + '%';
+
+  const card = $('habitCard');
+  card.style.setProperty('--c', color(pulse.i)[0]);
+  card.style.setProperty('--cp', color(pulse.i)[1]);
+  card.innerHTML = `
+    <span class="hicon" aria-hidden="true"></span>
+    <h2></h2>
+    <p class="sub">${locked ? 'How was it that day?' : 'How was it today?'}</p>
+    <div class="opts" role="group" aria-label="Check-in">
+      <button type="button" class="opt yes${on ? ' sel' : ''}" aria-pressed="${on}"${locked ? ' disabled' : ''}>
+        <span class="oi"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+        <span><b>Done</b><small>Checked in</small></span>
+      </button>
+      <button type="button" class="opt no${on ? '' : ' sel'}" aria-pressed="${!on}"${locked ? ' disabled' : ''}>
+        <span class="oi"><svg viewBox="0 0 24 24"><path d="M6 12h12"/></svg></span>
+        <span><b>Not yet</b><small>Not checked in</small></span>
+      </button>
+    </div>
+    <p class="note"></p>
+    <div class="week-dots"><span class="dots">${dates.map((d) => `<i class="${[isDone(h, d) && 'on', d === selected && 'sel'].filter(Boolean).join(' ')}"></i>`).join('')}</span><small>${countIn(h, dates)}/7 this week</small></div>`;
+  card.querySelector('h2').textContent = h.name;
+  card.querySelector('.hicon').textContent = (h.name.trim()[0] || '?').toUpperCase();
+  card.querySelector('.note').textContent = locked ? 'Only today can be changed.' : on ? NICE : GENTLE;
+  if (!locked) {
+    card.querySelector('.yes').onclick = () => !on && toggle(h._id, selected, true);
+    card.querySelector('.no').onclick = () => on && toggle(h._id, selected, false);
+  }
+  if (pulse.dir) {
+    card.classList.remove('slide-l', 'slide-r');
+    void card.offsetWidth;
+    card.classList.add(pulse.dir > 0 ? 'slide-r' : 'slide-l');
+    pulse.dir = 0;
   }
 
-  habits.forEach((h, i) => {
-    const on = isDone(h, selected);
-    const row = el('button', 'row' + (on ? ' done' : '') + (selected < todayIso ? ' past' : ''));
-    row.style.setProperty('--c', color(i)[0]);
-    row.disabled = selected !== todayIso; // only today can be checked in or out
-    const dots = dates.map((d) => `<i class="${[isDone(h, d) && 'on', d === selected && 'sel'].filter(Boolean).join(' ')}"></i>`).join('');
-    row.innerHTML = `<span class="tick">${TICK}</span><span class="info"><span class="name"></span><span class="dots">${dots}</span></span><span class="count">${countIn(h, dates)}/7</span>`;
-    row.querySelector('.name').textContent = h.name;
-    row.onclick = () => toggle(h._id, selected, !on);
-    const wrap = el('div', 'row-wrap');
-    wrap.append(row);
-    list.append(wrap);
-  });
+  const last = pulse.i === total - 1;
+  $('flowPrev').disabled = pulse.i === 0;
+  $('flowNext').innerHTML = last ? '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>Finish Check-in</span>' : '<span>Next</span><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>';
 }
+
+$('flowPrev').onclick = () => {
+  if (pulse.i > 0) {
+    pulse.i--;
+    pulse.dir = -1;
+    render();
+  }
+};
+$('flowNext').onclick = () => {
+  if (pulse.i < habits.length - 1) {
+    pulse.i++;
+    pulse.dir = 1;
+  } else pulse.on = false;
+  render();
+};
+$('flowExit').onclick = () => {
+  pulse.on = false;
+  render();
+};
 
 async function toggle(habit, date, checked) {
   if (date !== iso(new Date())) return; // past and future days are locked
@@ -359,7 +449,7 @@ function renderOverall(dates, todayIso) {
     $('ovLabel').textContent = `Week of ${short(dates[0])}`;
     $('ovSub').textContent = `${total} of ${habits.length * 7} check-ins`;
     $('ovPct').textContent = pct;
-    $('ovBar').style.width = pct + '%';
+    setRing($('ovRing'), pct);
 
     $('chartTitle').textContent = `Last ${HISTORY_WEEKS} weeks`;
     $('chartHint').textContent = 'Each bar is one week. Taller bar means more habits done.';
@@ -387,7 +477,7 @@ function renderOverall(dates, todayIso) {
     $('ovLabel').textContent = 'Daily average';
     $('ovSub').textContent = elapsed.length ? `over ${elapsed.length} day${elapsed.length === 1 ? '' : 's'} this week` : 'week not started';
     $('ovPct').textContent = avg;
-    $('ovBar').style.width = avg + '%';
+    setRing($('ovRing'), avg);
 
     // 14 days ending today (or the last day of the viewed week if it is in the past).
     const end = dateStrs[6] < todayIso ? dates[6] : new Date(todayIso + 'T00:00');

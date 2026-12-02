@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#041330">
   <meta name="color-scheme" content="light">
-  <title>Habits</title>
+  <title>Daily Pulse</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -37,22 +37,44 @@
 
     <div class="notice" id="notice" hidden></div>
 
-    <!-- Dashboard: check in only -->
+    <!-- Today: Daily Pulse home and one-habit-at-a-time check-in -->
     <div class="tab" id="tab-dashboard">
-      <nav class="strip" id="strip" aria-label="Pick a day"></nav>
-
-      <section class="hero card">
-        <div class="hero-row">
-          <div>
-            <p class="label" id="heroLabel"></p>
-            <p class="sub" id="heroSub"></p>
-          </div>
-          <p class="big"><span id="heroPct">0</span><small>%</small></p>
+      <div class="pulse-home" id="pulseHome">
+        <div class="pulse-head">
+          <h2>Your Daily Pulse</h2>
+          <p class="sub" id="pulseSub">A quick check-in on your habits and how today went.</p>
         </div>
-        <div class="bar"><i id="heroBar"></i></div>
-      </section>
 
-      <section class="list card" id="list" aria-label="Habits for the selected day"></section>
+        <section class="card ring-card" aria-label="Consistency">
+          <div class="ring" id="ring" role="img" aria-label="Consistency">
+            <svg viewBox="0 0 120 120" aria-hidden="true"><circle class="bg" cx="60" cy="60" r="52"/><circle class="fg" cx="60" cy="60" r="52" pathLength="100"/></svg>
+            <div class="mid"><b><span id="ringPct">0</span>%</b><small id="ringLabel">Today's consistency</small></div>
+          </div>
+          <p class="chip" id="pulseChip"></p>
+        </section>
+
+        <section class="card week-card" aria-label="This week">
+          <div class="week-head"><h3>This Week</h3><span class="sub" id="weekCount"></span></div>
+          <div class="heat" id="heat"></div>
+        </section>
+
+        <button type="button" class="cta" id="pulseStart" hidden></button>
+        <p class="empty" id="pulseEmpty" hidden>No habits yet. Add one in the Control tab.</p>
+      </div>
+
+      <div class="pulse-flow" id="pulseFlow" hidden>
+        <div class="flow-top">
+          <button type="button" class="icon-btn" id="flowExit" aria-label="Back to Today"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+          <b>Daily Pulse</b>
+          <span class="sub" id="flowCount"></span>
+        </div>
+        <div class="bar" role="progressbar" aria-label="Check-in progress"><i id="flowBar"></i></div>
+        <article class="card habit-card" id="habitCard" aria-live="polite"></article>
+        <div class="flow-nav">
+          <button type="button" class="btn ghost" id="flowPrev">Back</button>
+          <button type="button" class="btn primary" id="flowNext">Next</button>
+        </div>
+      </div>
     </div>
 
     <!-- Control: add and remove habits -->
@@ -125,14 +147,16 @@
       </div>
 
       <section class="hero card">
-        <div class="hero-row">
+        <div class="hero-row ring-row">
           <div>
             <p class="label" id="ovLabel"></p>
             <p class="sub" id="ovSub"></p>
           </div>
-          <p class="big"><span id="ovPct">0</span><small>%</small></p>
+          <div class="ring sm" id="ovRing" role="img" aria-label="Consistency">
+            <svg viewBox="0 0 120 120" aria-hidden="true"><circle class="bg" cx="60" cy="60" r="52"/><circle class="fg" cx="60" cy="60" r="52" pathLength="100"/></svg>
+            <div class="mid"><b><span id="ovPct">0</span>%</b></div>
+          </div>
         </div>
-        <div class="bar"><i id="ovBar"></i></div>
       </section>
 
       <section class="card panel">
@@ -158,8 +182,8 @@
   <nav class="tabbar" id="tabbar" aria-label="Sections">
     <span class="glide" id="glide" aria-hidden="true"></span>
     <button data-tab="dashboard" class="on">
-      <svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/></svg>
-      <span>Dashboard</span>
+      <svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7M6 10v10h4v-5h4v5h4V10"/></svg>
+      <span>Today</span>
     </button>
     <button data-tab="control">
       <svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
@@ -175,7 +199,7 @@
     </button>
     <button data-tab="overall">
       <svg viewBox="0 0 24 24"><path d="M5 20V11M12 20V4M19 20v-6"/></svg>
-      <span>Overall</span>
+      <span>Progress</span>
     </button>
   </nav>
 
