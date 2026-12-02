@@ -535,6 +535,8 @@ function trendSvg(pts) {
   </svg>`;
 }
 
+const date_ = (date, todayIso) => (date === todayIso ? 'today' : '');
+
 function overallWeekly(body, dates, ds, todayIso) {
   const total = habits.reduce((n, h) => n + countIn(h, ds), 0);
   const pct = weekPct(weekStart);
@@ -576,19 +578,22 @@ function overallWeekly(body, dates, ds, todayIso) {
 
   const hd = ovCard('panel');
   ovHead(hd, 'Habits by Day', '', thisWeek ? 'This Week' : 'Selected week');
-  const grid = el('div', 'hgrid');
-  const head = el('div', 'hrow head');
-  head.append(Object.assign(el('span', 'n'), { textContent: 'Habit' }));
-  dates.forEach((d, i) => head.append(Object.assign(el('span', 'h'), { innerHTML: `${DAYS[i]}<br>${d.getDate()}` })));
+  const grid = el('div', 'hbd');
+  const head = el('div', 'hbd-days');
+  dates.forEach((d, i) => head.append(Object.assign(el('span', date_(ds[i], todayIso)), { innerHTML: `${DAYS[i]}<b>${d.getDate()}</b>` })));
   grid.append(head);
   habits.forEach((h, i) => {
-    const row = el('div', 'hrow');
-    row.style.setProperty('--c', color(i)[0]);
-    row.innerHTML = '<span class="n"><span class="hicon xs"></span><span class="nm"></span></span>';
-    row.querySelector('.nm').textContent = h.name;
-    row.querySelector('.hicon').textContent = (h.name.trim()[0] || '?').toUpperCase();
-    ds.forEach((date) => row.append(el('span', 'dot' + (date > todayIso ? ' future' : isDone(h, date) ? ' on' : ''))));
-    grid.append(row);
+    const item = el('div', 'hbd-item');
+    item.style.setProperty('--c', color(i)[0]);
+    item.style.setProperty('--cp', color(i)[1]);
+    item.innerHTML = '<div class="hbd-top"><span class="hicon xs"></span><span class="nm"></span><span class="cnt"></span></div><div class="hbd-cells"></div>';
+    item.querySelector('.nm').textContent = h.name;
+    item.querySelector('.hicon').textContent = (h.name.trim()[0] || '?').toUpperCase();
+    const n = countIn(h, ds);
+    item.querySelector('.cnt').textContent = `${n}/7`;
+    const cells = item.querySelector('.hbd-cells');
+    ds.forEach((date) => cells.append(el('i', date > todayIso ? 'future' : isDone(h, date) ? 'on' : '')));
+    grid.append(item);
   });
   hd.append(grid);
 

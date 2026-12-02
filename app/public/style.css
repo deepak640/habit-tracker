@@ -593,3 +593,18 @@ button { font: inherit; color: inherit; cursor: pointer; border: 0; background: 
 .hrow .dot.part { background: linear-gradient(90deg, var(--c) 50%, #dddce4 50%); }
 .hrow .dot.on { background: var(--c, var(--accent)); }
 .legend .half { background: linear-gradient(90deg, var(--accent) 50%, #cfcde0 50%); }
+
+/* Habits by Day */
+.hbd { display: grid; gap: 4px; }
+.hbd-days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px; text-align: center; font-size: 11px; color: var(--muted); margin-bottom: 2px; }
+.hbd-days span { display: grid; gap: 1px; }
+.hbd-days b { font-size: 13px; font-weight: 600; color: var(--ink); }
+.hbd-days .today, .hbd-days .today b { color: var(--accent); font-weight: 700; }
+.hbd-item { display: grid; gap: 8px; padding: 12px 0 4px; border-top: 1px solid var(--line); }
+.hbd-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.hbd-top .nm { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hbd-top .cnt { font-size: 13px; font-weight: 700; color: var(--c); font-variant-numeric: tabular-nums; }
+.hbd-cells { display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px; }
+.hbd-cells i { height: 26px; border-radius: 9px; background: #e6e5ee; }
+.hbd-cells i.on { background: var(--c); }
+.hbd-cells i.future { background: transparent; box-shadow: inset 0 0 0 1.5px #dcdae8; }
