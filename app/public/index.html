@@ -142,10 +142,27 @@
         <button type="button" data-q="summary"><svg viewBox="0 0 24 24"><path d="M5 20V11M12 20V4M19 20v-6"/></svg>Daily summary</button>
         <button type="button" data-q="more" aria-label="More quick actions"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg></button>
       </div>
+      <div class="attach" id="attachRow" hidden>
+        <img id="attachThumb" alt="Meal photo to send">
+        <span><b>Photo ready</b><small>Add a note below if you like</small></span>
+        <button type="button" id="attachRemove" class="icon-btn" aria-label="Remove photo"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
       <form class="composer" id="dietForm">
+        <button type="button" id="dietAttach" class="ic" aria-label="Add a photo"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="M4 17l5-4.5 4 3.5 3-2.5 4 3.5"/></svg></button>
         <textarea id="dietText" rows="1" placeholder="Type a message…" maxlength="2000" autocomplete="off" aria-label="Message"></textarea>
-        <button type="submit" id="dietSend" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+        <button type="button" id="dietMic" aria-label="Record a voice message"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg></button>
+        <button type="submit" id="dietSend" aria-label="Send" hidden><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
       </form>
+      <div class="recbar" id="recBar" hidden>
+        <button type="button" class="icon-btn" id="recCancel" aria-label="Discard recording"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg></button>
+        <button type="button" class="icon-btn" id="recPlay" aria-label="Play recording" hidden><svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg></button>
+        <div class="wave" id="wave" aria-hidden="true"></div>
+        <span class="rtime" id="recTime">0:00</span>
+        <button type="button" class="stopbtn" id="recStop" aria-label="Stop recording"><i></i></button>
+        <button type="button" class="sendbtn" id="recSend" aria-label="Send voice message" hidden><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+      </div>
+      <input type="file" id="camIn" accept="image/*" capture="environment" hidden>
+      <input type="file" id="galIn" accept="image/*" hidden>
     </div>
 
     <!-- Gym: home, workout plan, active workout, summary -->

@@ -7,6 +7,7 @@ const dietMessageSchema = new mongoose.Schema(
     role: { type: String, enum: ['user', 'model'], required: true },
     text: { type: String, required: true },
     card: { type: mongoose.Schema.Types.Mixed },
+    kind: { type: String, enum: ['text', 'voice', 'photo'], default: 'text' }, // how the user message was sent; media itself is never stored
   },
   { timestamps: { createdAt: true, updatedAt: false } }
 );

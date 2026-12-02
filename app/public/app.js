@@ -124,6 +124,7 @@ function render() {
   document.querySelectorAll('#tabbar button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
   positionGlide();
   $('today').textContent = tab === 'overall' ? (view === 'daily' ? fmt(new Date(selected + 'T00:00'), { weekday: 'short', month: 'short', day: 'numeric' }) : rangeText(dates)) : 'Today';
+  if (tab !== 'diet' && rec.state !== 'idle') recDiscard();
   document.querySelector('.top').hidden = tab === 'diet'; // the Diet screen has its own header
   $('weeknav').hidden = tab === 'control' || tab === 'diet' || tab === 'gym' || (tab === 'dashboard' && pulse.on);
   $('title').className = tab === 'dashboard' ? 'date' : '';
@@ -474,9 +475,10 @@ function cardEl(m) {
     const s = m.scale || 1;
     const items = scaleItems(m.card.items, s);
     const t = sumItems(items);
-    wrap.innerHTML = `<div class="ncard-top"><b></b><span class="est">Estimate</span></div><div class="nitems"></div>
+    wrap.innerHTML = `<div class="ncard-top"><b></b><span class="est"></span></div><div class="nitems"></div>
       <div class="macros"><div><b>≈ ${kcalOf(t.kcal)}</b><small>kcal</small></div><div><b>≈ ${kcalOf(t.protein)} g</b><small>Protein</small></div><div><b>≈ ${kcalOf(t.carbs)} g</b><small>Carbs</small></div><div><b>≈ ${kcalOf(t.fat)} g</b><small>Fat</small></div></div>`;
     wrap.querySelector('b').textContent = m.card.name;
+    wrap.querySelector('.est').textContent = m.card.source === 'photo' ? 'Photo estimate' : m.card.source === 'voice' ? 'Voice estimate' : 'Estimate';
     const list = wrap.querySelector('.nitems');
     items.forEach((i) => {
       const r = el('div');
@@ -513,7 +515,7 @@ function cardEl(m) {
       log.onclick = async () => {
         log.disabled = true;
         try {
-          m.logged = await api('/api/meals', { method: 'POST', body: { date: iso(new Date()), name: m.card.name, items, messageId: m._id, source: 'text' } });
+          m.logged = await api('/api/meals', { method: 'POST', body: { date: iso(new Date()), name: m.card.name, items, messageId: m._id, source: m.card.source || 'text' } });
           draw();
           await progressCard(iso(new Date()));
         } catch (e) {
@@ -577,8 +579,12 @@ function msgEl(m, lastAi) {
   if (m.role !== 'user') row.append(el('span', 'av'));
   const col = el('div', 'col');
   const bubble = el('div', 'bubble');
-  if (m.role === 'user') bubble.textContent = m.text;
-  else bubble.innerHTML = md(m.text);
+  if (m.role === 'user') {
+    if (m.kind === 'voice') bubble.insertAdjacentHTML('beforeend', '<span class="vtag"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>Voice</span><br>');
+    if (m.thumb) bubble.insertAdjacentHTML('beforeend', `<img class="thumb" alt="Meal photo" src="${m.thumb}">`);
+    else if (m.kind === 'photo') bubble.insertAdjacentHTML('beforeend', '<span class="vtag">📷 Photo</span><br>');
+    if (!(m.kind === 'photo' && (!m.text || m.text === 'Photo of my meal'))) bubble.append(document.createTextNode(m.text));
+  } else bubble.innerHTML = md(m.text);
   col.append(bubble);
   if (m.role === 'error') {
     if (m.retryText) {
@@ -604,7 +610,8 @@ function msgEl(m, lastAi) {
       copy.innerHTML = COPY_ICON + 'Copy';
       copy.onclick = () => (copyText(m.text), (copy.lastChild.textContent = 'Copied'), setTimeout(() => (copy.lastChild.textContent = 'Copy'), 1200));
       meta.append(copy);
-      if (lastAi) {
+      const prevUser = [...diet.msgs].slice(0, diet.msgs.indexOf(m)).reverse().find((x) => x.role === 'user');
+      if (lastAi && prevUser?.kind !== 'photo') {
         const re = el('button');
         re.type = 'button';
         re.innerHTML = RETRY_ICON + 'Retry';
@@ -629,7 +636,8 @@ function renderChat(scroll) {
   diet.msgs.forEach((m) => chat.append(msgEl(m, m === lastAi && !diet.busy)));
   if (diet.busy) {
     const row = el('div', 'm ai');
-    row.innerHTML = '<span class="av"></span><div class="typing" role="status"><span>Analyzing</span><i></i><i></i><i></i></div>';
+    row.innerHTML = '<span class="av"></span><div class="typing" role="status"><span></span><i></i><i></i><i></i></div>';
+    row.querySelector('.typing span').textContent = diet.label || 'Analyzing';
     chat.append(row);
   }
   if (scroll) scrollChat(true);
@@ -675,22 +683,26 @@ function setBusy(b) {
   $('dietSend').disabled = b;
 }
 
-async function sendDiet(text, { retry = false } = {}) {
+const fmtDur = (s) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
+
+async function sendDiet(text, { retry = false, image = null, audio = null, thumb = '', dur = 0 } = {}) {
   if (diet.busy) return;
   const now = new Date().toISOString();
+  const kind = audio ? 'voice' : image ? 'photo' : 'text';
+  diet.label = kind === 'voice' ? 'Listening' : kind === 'photo' ? 'Analyzing your photo' : 'Analyzing';
   diet.msgs = diet.msgs.filter((m) => m.role !== 'error');
   if (retry) {
     if (diet.msgs.at(-1)?.role === 'model') diet.msgs.pop();
   } else {
-    diet.msgs.push({ role: 'user', text, createdAt: now, _id: 'tmp' });
+    diet.msgs.push({ role: 'user', text: kind === 'voice' ? `Voice message · ${fmtDur(dur)}` : text, kind, thumb, createdAt: now, _id: 'tmp' });
   }
   setBusy(true);
   diet.atBottom = true;
   renderChat(true);
   try {
-    const { user, model } = await api('/api/diet', { method: 'POST', body: { text, date: iso(new Date()), retry } });
+    const { user, model } = await api('/api/diet', { method: 'POST', body: { text, date: iso(new Date()), retry, ...(image ? { image } : {}), ...(audio ? { audio } : {}) } });
     const i = diet.msgs.findIndex((m) => m._id === 'tmp');
-    if (i >= 0) diet.msgs[i] = user;
+    if (i >= 0) diet.msgs[i] = { ...user, thumb };
     diet.msgs.push(model);
     setBusy(false);
     renderChat(true);
@@ -700,8 +712,8 @@ async function sendDiet(text, { retry = false } = {}) {
     setBusy(false);
     const err = dietError(e);
     diet.msgs = diet.msgs.filter((m) => m._id !== 'tmp');
-    if (!retry) diet.msgs.push({ role: 'user', text, createdAt: now, _id: 'failed' });
-    diet.msgs.push({ role: 'error', text: err.text, retryText: err.key ? '' : text, retry, needKey: err.key });
+    if (!retry) diet.msgs.push({ role: 'user', text: kind === 'voice' ? `Voice message · ${fmtDur(dur)}` : text, kind, thumb, createdAt: now, _id: 'failed' });
+    diet.msgs.push({ role: 'error', text: err.text, retryText: err.key ? '' : text, retryOpts: { image, audio, thumb, dur }, retry, needKey: err.key });
     renderChat(true);
   }
 }
@@ -709,14 +721,21 @@ async function sendDiet(text, { retry = false } = {}) {
 function retrySend(errMsg) {
   diet.msgs = diet.msgs.filter((m) => m.role !== 'error' && m._id !== 'failed');
   if (errMsg.retry) sendDiet('', { retry: true });
-  else sendDiet(errMsg.retryText);
+  else sendDiet(errMsg.retryText, errMsg.retryOpts || {});
 }
 
 /* Composer */
 const dietText = $('dietText');
+const pending = { image: null, thumb: '' }; // photo waiting to be sent
+const syncComposer = () => {
+  const has = !!dietText.value.trim() || !!pending.image;
+  $('dietSend').hidden = !has;
+  $('dietMic').hidden = has;
+};
 const growInput = () => {
   dietText.style.height = 'auto';
   dietText.style.height = Math.min(120, dietText.scrollHeight) + 'px';
+  syncComposer();
 };
 dietText.oninput = growInput;
 dietText.onkeydown = (e) => {
@@ -731,10 +750,227 @@ dietText.addEventListener('blur', () => setTimeout(() => document.body.classList
 $('dietForm').onsubmit = (e) => {
   e.preventDefault();
   const text = dietText.value.trim();
-  if (!text || diet.busy) return;
+  if ((!text && !pending.image) || diet.busy) return;
+  const opts = pending.image ? { image: pending.image, thumb: pending.thumb } : {};
   dietText.value = '';
+  clearPending();
   growInput();
-  sendDiet(text);
+  sendDiet(text, opts);
+};
+
+/* Photos: camera or gallery. Resized to 1280 px and re-encoded as JPEG on the phone before upload. */
+const MAX_PHOTO_FILE = 25 * 1024 * 1024;
+async function prepImage(file) {
+  if (!/^image\/(jpeg|png|webp)$/i.test(file.type)) throw new Error('Use a JPEG, PNG or WebP photo.');
+  if (file.size > MAX_PHOTO_FILE) throw new Error('That photo is too large (over 25 MB).');
+  const bmp = await createImageBitmap(file).catch(() => null);
+  if (!bmp) throw new Error("Couldn't read that photo.");
+  const draw = (max) => {
+    const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * k);
+    c.height = Math.round(bmp.height * k);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    return c;
+  };
+  const big = draw(1280);
+  let q = 0.8;
+  let url = big.toDataURL('image/jpeg', q);
+  while (url.length > 2.2 * 1024 * 1024 && q > 0.4) url = big.toDataURL('image/jpeg', (q -= 0.1));
+  if (url.length > 2.6 * 1024 * 1024) throw new Error('That photo is still too large after resizing.');
+  const thumb = draw(260).toDataURL('image/jpeg', 0.7);
+  bmp.close?.();
+  return { image: { mime: 'image/jpeg', data: url.split(',')[1] }, thumb };
+}
+function clearPending() {
+  pending.image = null;
+  pending.thumb = '';
+  $('attachRow').hidden = true;
+  syncComposer();
+}
+async function takeFile(input) {
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  try {
+    const { image, thumb } = await prepImage(file);
+    pending.image = image;
+    pending.thumb = thumb;
+    $('attachThumb').src = thumb;
+    $('attachRow').hidden = false;
+    syncComposer();
+    dietText.focus();
+  } catch (e) {
+    showError(e.message);
+  }
+}
+$('camIn').onchange = () => takeFile($('camIn'));
+$('galIn').onchange = () => takeFile($('galIn'));
+$('attachRemove').onclick = clearPending;
+$('dietAttach').onclick = () =>
+  openSheet('Add a meal photo', (sheet, close) => {
+    [['Take a photo', 'Open the camera', '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>', 'camIn'], ['Choose from gallery', 'Pick an existing photo', '<rect x="3.5" y="4.5" width="17" height="15" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="M4 17l5-4.5 4 3.5 3-2.5 4 3.5"/>', 'galIn']].forEach(([t, s, icon, id]) => {
+      const b = el('button', 'qa-item');
+      b.type = 'button';
+      b.innerHTML = `<span class="qi"><svg viewBox="0 0 24 24">${icon}</svg></span><span><b>${t}</b><small>${s}</small></span>`;
+      b.onclick = () => (close(), $(id).click());
+      sheet.append(b);
+    });
+    sheet.append(Object.assign(el('p', 'hint'), { textContent: 'Photos are resized on your phone, analysed once, and not stored.' }));
+  });
+
+/* Voice: record, preview, send. Recorded as 16 kHz mono WAV, which Gemini accepts. */
+const MAX_REC_SECONDS = 60;
+const rec = { state: 'idle', ctx: null, stream: null, proc: null, chunks: [], rate: 48000, t0: 0, timer: 0, raf: 0, blob: null, url: '', audio: null, dur: 0 };
+const BARS = 30;
+$('wave').innerHTML = '<i></i>'.repeat(BARS);
+
+function recUi(state) {
+  rec.state = state;
+  const live = state === 'rec';
+  const prev = state === 'preview';
+  $('dietForm').hidden = state !== 'idle';
+  $('recBar').hidden = state === 'idle';
+  $('recBar').classList.toggle('live', live);
+  $('recStop').hidden = !live;
+  $('recSend').hidden = !prev;
+  $('recPlay').hidden = !prev;
+  $('wave').classList.toggle('still', prev);
+  if (state === 'idle') document.body.classList.remove('kb');
+}
+function recStopHw() {
+  clearInterval(rec.timer);
+  cancelAnimationFrame(rec.raf);
+  rec.proc && (rec.proc.onaudioprocess = null);
+  try { rec.proc?.disconnect(); } catch {}
+  rec.stream?.getTracks().forEach((t) => t.stop());
+  rec.ctx?.close().catch(() => {});
+  rec.proc = rec.stream = rec.ctx = null;
+}
+function recDiscard() {
+  recStopHw();
+  rec.audio?.pause();
+  rec.url && URL.revokeObjectURL(rec.url);
+  Object.assign(rec, { audio: null, url: '', blob: null, chunks: [], dur: 0 });
+  recUi('idle');
+}
+
+async function startRec() {
+  if (rec.state !== 'idle' || diet.busy) return;
+  if (!navigator.mediaDevices?.getUserMedia) return showError('Recording needs the Android app or a secure (https) page.');
+  // Create the audio context inside the tap (it may only start from a user gesture), then ask for the microphone.
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  rec.ctx = new Ctx();
+  rec.ctx.resume().catch(() => {});
+  try {
+    rec.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  } catch (e) {
+    console.error(e);
+    rec.ctx.close().catch(() => {});
+    rec.ctx = null;
+    return showError(e.name === 'NotAllowedError' ? 'Microphone permission denied. Allow it in Android settings.' : "Couldn't open the microphone.");
+  }
+  // A context that never reaches "running" would record silence: stop and say so.
+  await Promise.race([rec.ctx.resume().catch(() => {}), new Promise((r) => setTimeout(r, 1500))]);
+  if (rec.ctx.state !== 'running') {
+    recStopHw();
+    return showError("Couldn't start the microphone. Tap the mic again.");
+  }
+  rec.rate = rec.ctx.sampleRate;
+  const src = rec.ctx.createMediaStreamSource(rec.stream);
+  const an = rec.ctx.createAnalyser();
+  an.fftSize = 128;
+  rec.chunks = [];
+  rec.proc = rec.ctx.createScriptProcessor(4096, 1, 1);
+  rec.proc.onaudioprocess = (e) => rec.chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+  src.connect(an);
+  src.connect(rec.proc);
+  rec.proc.connect(rec.ctx.destination); // required for the processor to run; it outputs silence
+  rec.t0 = Date.now();
+  recUi('rec');
+  $('recTime').textContent = '0:00';
+  const bars = [...$('wave').children];
+  const freq = new Uint8Array(an.frequencyBinCount);
+  const frame = () => {
+    an.getByteFrequencyData(freq);
+    bars.forEach((b, i) => (b.style.height = 4 + (freq[Math.floor((i / BARS) * 40) + 1] / 255) * 32 + 'px'));
+    rec.raf = requestAnimationFrame(frame);
+  };
+  frame();
+  rec.timer = setInterval(() => {
+    const s = (Date.now() - rec.t0) / 1000;
+    $('recTime').textContent = fmtDur(s);
+    if (s >= MAX_REC_SECONDS) stopRec();
+  }, 250);
+}
+
+function wavFrom(chunks, rate) {
+  const len = chunks.reduce((n, c) => n + c.length, 0);
+  const all = new Float32Array(len);
+  let o = 0;
+  for (const c of chunks) (all.set(c, o), (o += c.length));
+  const OUT = 16000;
+  const ratio = rate / OUT;
+  const n = Math.floor(len / ratio);
+  const pcm = new Int16Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = Math.floor(i * ratio), b = Math.min(len, Math.floor((i + 1) * ratio));
+    let sum = 0;
+    for (let k = a; k < b; k++) sum += all[k];
+    const v = Math.max(-1, Math.min(1, sum / Math.max(1, b - a)));
+    pcm[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+  }
+  const buf = new ArrayBuffer(44 + pcm.length * 2);
+  const dv = new DataView(buf);
+  const str = (p, s) => [...s].forEach((c, i) => dv.setUint8(p + i, c.charCodeAt(0)));
+  str(0, 'RIFF'); dv.setUint32(4, 36 + pcm.length * 2, true); str(8, 'WAVE'); str(12, 'fmt ');
+  dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true); dv.setUint32(24, OUT, true);
+  dv.setUint32(28, OUT * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true); str(36, 'data'); dv.setUint32(40, pcm.length * 2, true);
+  new Int16Array(buf, 44).set(pcm);
+  return { blob: new Blob([buf], { type: 'audio/wav' }), seconds: n / OUT };
+}
+
+function stopRec() {
+  if (rec.state !== 'rec') return;
+  const chunks = rec.chunks;
+  const rate = rec.rate;
+  recStopHw();
+  const { blob, seconds } = wavFrom(chunks, rate);
+  if (seconds < 0.7) {
+    recDiscard();
+    return showError('That was too short. Hold on a little longer and speak.');
+  }
+  rec.blob = blob;
+  rec.dur = seconds;
+  rec.url = URL.createObjectURL(blob);
+  rec.audio = new Audio(rec.url);
+  rec.audio.onended = () => ($('recPlay').innerHTML = PLAY_ICON);
+  $('recTime').textContent = fmtDur(seconds);
+  $('wave').querySelectorAll('i').forEach((b, i) => (b.style.height = 6 + Math.abs(Math.sin(i * 1.3) * 18) + 'px')); // static preview bars
+  $('recPlay').innerHTML = PLAY_ICON;
+  recUi('preview');
+}
+const PLAY_ICON = '<svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg>';
+const PAUSE_ICON = '<svg viewBox="0 0 24 24"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg>';
+
+$('dietMic').onclick = startRec;
+$('recStop').onclick = stopRec;
+$('recCancel').onclick = recDiscard;
+$('recPlay').onclick = () => {
+  if (!rec.audio) return;
+  if (rec.audio.paused) (rec.audio.play(), ($('recPlay').innerHTML = PAUSE_ICON));
+  else (rec.audio.pause(), ($('recPlay').innerHTML = PLAY_ICON));
+};
+$('recSend').onclick = () => {
+  if (rec.state !== 'preview' || !rec.blob) return;
+  const dur = rec.dur;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const data = String(reader.result).split(',')[1];
+    recDiscard();
+    sendDiet('', { audio: { mime: 'audio/wav', data }, dur });
+  };
+  reader.readAsDataURL(rec.blob);
 };
 
 /* Quick actions */

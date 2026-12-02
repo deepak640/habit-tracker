@@ -8,7 +8,7 @@ const Log = require('./models/Log');
 const DietMessage = require('./models/DietMessage');
 const Meal = require('./models/Meal');
 const DietProfile = require('./models/DietProfile');
-const { totalsOf, cleanMeal, cleanProfile, contextBlock, askGemini } = require('./diet');
+const { cleanMedia, totalsOf, cleanMeal, cleanProfile, contextBlock, askGemini } = require('./diet');
 const PushDevice = require('./models/PushDevice');
 const GymPlan = require('./models/GymPlan');
 const GymLog = require('./models/GymLog');
@@ -31,6 +31,7 @@ app.use((req, res, next) => {
   if (req.method === 'OPTIONS') return res.status(204).end();
   next();
 });
+app.use('/api/diet', express.json({ limit: '4mb' })); // photos and voice arrive as base64
 app.use(express.json());
 
 // Local convenience: serve the web UI from ../app/public when that folder exists.
@@ -254,6 +255,7 @@ app.get(
         role: m.role,
         text: m.text,
         createdAt: m.createdAt,
+        ...(m.kind && m.kind !== 'text' ? { kind: m.kind } : {}),
         ...(m.card ? { card: m.card, logged: byMsg.has(String(m._id)) ? mealJson(byMsg.get(String(m._id))) : null } : {}),
       }))
     );
@@ -267,17 +269,20 @@ app.post(
   wrap(async (req, res) => {
     if (!process.env.GEMINI_API_KEY) return res.status(503).json({ error: 'GEMINI_API_KEY is not set' });
     const date = asDate(req.body.date);
+    const media = cleanMedia(req.body);
+    if (media.error) return res.status(400).json({ error: media.error });
+    const kind = media.audio ? 'voice' : media.image ? 'photo' : 'text';
+    const caption = String(req.body.text || '').trim().slice(0, 2000);
     let user;
     if (req.body.retry === true) {
       const last = await DietMessage.findOne().sort({ createdAt: -1 });
       if (last?.role === 'model') await DietMessage.findByIdAndDelete(last._id);
       user = await DietMessage.findOne({ role: 'user' }).sort({ createdAt: -1 });
       if (!user) return res.status(400).json({ error: 'nothing to retry' });
-    } else {
-      const text = String(req.body.text || '').trim().slice(0, 2000);
-      if (!text) return res.status(400).json({ error: 'text is required' });
-      user = await DietMessage.create({ role: 'user', text });
-    }
+    } else if (kind === 'text') {
+      if (!caption) return res.status(400).json({ error: 'text is required' });
+      user = await DietMessage.create({ role: 'user', text: caption });
+    } // photo and voice messages are saved after the coach answers, with the transcript or caption
 
     const [recent, profile, meals, plan] = await Promise.all([
       DietMessage.find().sort({ createdAt: -1 }).limit(DIET_CONTEXT),
@@ -289,17 +294,22 @@ app.post(
     const workout = plan?.muscles?.length ? plan.muscles.map((m) => m.muscle).join(' + ') : '';
     const context = contextBlock({ profile, meals, totals, workout, date });
     const contents = recent.reverse().map((m) => ({ role: m.role, parts: [{ text: m.text }] }));
+    if (kind !== 'text') contents.push({ role: 'user', parts: caption ? [{ text: caption }] : [] });
 
     let out;
     try {
-      out = await askGemini({ contents, context });
+      out = await askGemini({ contents, context, media });
     } catch (err) {
-      if (req.body.retry !== true) await DietMessage.findByIdAndDelete(user._id); // keep history free of unanswered messages
+      if (req.body.retry !== true && user) await DietMessage.findByIdAndDelete(user._id); // keep history free of unanswered messages
       return res.status(err.status || 502).json({ error: err.message });
     }
-    const model = await DietMessage.create({ role: 'model', text: out.reply, ...(out.meal ? { card: out.meal } : {}) });
+    if (kind !== 'text') {
+      const text = kind === 'voice' ? out.heard || 'Voice message' : caption || 'Photo of my meal';
+      user = await DietMessage.create({ role: 'user', text, kind });
+    }
+    const model = await DietMessage.create({ role: 'model', text: out.reply, ...(out.meal ? { card: { ...out.meal, source: kind } } : {}) });
     res.status(201).json({
-      user: { _id: user._id, role: 'user', text: user.text, createdAt: user.createdAt },
+      user: { _id: user._id, role: 'user', text: user.text, createdAt: user.createdAt, ...(user.kind && user.kind !== 'text' ? { kind: user.kind } : {}) },
       model: { _id: model._id, role: 'model', text: model.text, createdAt: model.createdAt, ...(model.card ? { card: model.card, logged: null } : {}) },
     });
   })
